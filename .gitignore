@@ -2,3 +2,9 @@ node_modules/
 .next/
 out/
 .openai/
+*.tsbuildinfo
+.env*
+*.pem
+*.key
+*.p12
+*.pfx

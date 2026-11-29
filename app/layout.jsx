@@ -17,7 +17,12 @@ const spaceGrotesk = localFont({
 
 export const metadata = {
   title: 'Francis Jeeves Julayco — Developer & Designer',
-  description: 'The portfolio of Francis Jeeves Julayco, featuring web development, game design, and concept art.',
+  description: 'Step inside the interactive portfolio room of Francis Jeeves Julayco: web development, game design, and concept art.',
+  openGraph: {
+    title: 'Francis Jeeves Julayco — Developer & Designer',
+    description: 'Web development, game design, and concept art by Francis Jeeves Julayco.',
+    type: 'website',
+  },
 };
 
 export default function RootLayout({ children }) {

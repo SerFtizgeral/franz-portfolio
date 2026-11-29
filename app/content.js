@@ -41,7 +41,12 @@ export const artwork = [
   { image: 'notice', label: 'Figure study', tool: 'Photoshop & Aseprite' },
 ];
 
+export const skillGroups = [
+  { label: 'Web', items: ['HTML', 'CSS', 'JavaScript', 'React', 'Bootstrap', 'PHP', 'SQL', 'Laravel'] },
+  { label: 'Games & art', items: ['Godot', 'GDScript', 'Aseprite', 'Photoshop', 'Game design'] },
+  { label: 'Workflow', items: ['Git', 'Software support', 'Front-end development'] },
+];
+
 export const email = 'francisjeevesjulayco@gmail.com';
 export const github = 'https://github.com/SerFtizgeral';
 export const linkedin = 'https://www.linkedin.com/in/francis-jeeves-julayco-260a54239/';
-export const resume = 'https://drive.google.com/drive/folders/1JvJPCmYXjYT5h9NS9q76Me79Vuz3qCiR?usp=sharing';
