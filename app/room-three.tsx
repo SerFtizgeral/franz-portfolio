@@ -106,7 +106,7 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
       scene.fog = fog;
 
       const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 80);
-      const view = { mobile: false, width: 1, height: 1 };
+      const view = { mobile: false, width: 1, height: 1, cameraTargetY: 2.8 };
       const phonePoint = new THREE.Vector3();
       const rendererInstance = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
       renderer = rendererInstance;
@@ -272,11 +272,21 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
       }
 
       function updateAnchors() {
+        scene.updateMatrixWorld(true);
         const nextAnchors: ScreenAnchors = {};
         sceneObjects.forEach(({ id }) => {
           if (id === 'contact') return;
           const [x, y, z] = scenePoint(id, view.mobile);
-          const point = new THREE.Vector3(x, y, z).project(camera);
+          const point = new THREE.Vector3(x, y, z);
+          if (id === 'artwork') {
+            const frame = world.getObjectByName('artwork-frames')?.children[1];
+            if (frame) {
+              const bounds = new THREE.Box3().setFromObject(frame, true);
+              bounds.getCenter(point);
+              if (view.width < 768) point.x = bounds.max.x;
+            }
+          }
+          point.project(camera);
           nextAnchors[id] = {
             left: `${((point.x + 1) / 2) * 100}%`,
             top: `${((1 - point.y) / 2) * 100}%`,
@@ -344,12 +354,15 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
         const smallDesktop = width >= 1024 && width < 1280;
         camera.fov = view.mobile ? (phone ? 39 : 35) : width < 1024 ? 36 : 32;
         camera.zoom = view.mobile ? 0.96 : smallDesktop ? 0.98 : 1;
-        const spread = view.mobile ? 4.65 : 7.4;
-        const fitDistance = 1.8 + spread * camera.zoom / (aspect * Math.tan(camera.fov * Math.PI / 360));
-        const distance = Math.max(view.mobile ? 20.4 : 18.8, fitDistance);
+        // Fit the compact phone composition to its measured width instead of
+        // reserving the larger portrait-tablet margin on narrow screens.
+        const sceneHalfWidth = view.mobile ? (phone ? 3.85 : 4.4) : 6.9;
+        const fitDistance = 1.8 + sceneHalfWidth * camera.zoom / (aspect * Math.tan(camera.fov * Math.PI / 360));
+        const distance = Math.max(view.mobile ? 19.2 : 17.2, fitDistance);
         const centerX = view.mobile ? -1.45 : 0;
+        view.cameraTargetY = view.mobile ? (phone ? 3.8 : 4.6) : 2.8;
         camera.position.set(centerX, view.mobile ? 6.0 : 4.65, distance);
-        camera.lookAt(centerX, view.mobile ? 4.6 : 2.8, 0);
+        camera.lookAt(centerX, view.cameraTargetY, 0);
         frameStore.getState().setDpr(Math.min(window.devicePixelRatio || 1, phone ? 1.15 : tablet ? 1.3 : 1.5));
         slowFrames = 0;
         rendererInstance.shadowMap.autoUpdate = width >= 1280;
@@ -550,7 +563,7 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
         if (!reading && camera.position.x !== centerX + targetCameraX) {
           const dampedX = THREE.MathUtils.damp(camera.position.x, centerX + targetCameraX, 5, delta);
           camera.position.x = reduceMotion || Math.abs(centerX + targetCameraX - dampedX) < 0.0005 ? centerX + targetCameraX : dampedX;
-          camera.lookAt(centerX + (camera.position.x - centerX) * 0.14, view.mobile ? 4.6 : 2.8, 0);
+          camera.lookAt(centerX + (camera.position.x - centerX) * 0.14, view.cameraTargetY, 0);
           camera.updateMatrixWorld();
           updateMovingAnchors();
           needsPick = true;
@@ -1184,6 +1197,7 @@ function addTopShelf(
   assetAnchors.plant = plant;
 
   const wallArt = new THREE.Group();
+  wallArt.name = 'artwork-frames';
   wallArt.position.z = (wallFrontZ - group.position.z) / depthScale - 0.01;
   group.add(wallArt);
   addPictureFrame(THREE, wallArt, [1.18, TOP_SHELF_ART_BOTTOM_Y + 1.03 / 2, 0.12], 0.76, 1.03, materials, '#c9a46b', 'art');

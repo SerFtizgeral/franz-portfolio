@@ -179,9 +179,9 @@ export default function SceneExperience() {
         </div>
 
         <div className="welcome-copy">
-          <p className="eyebrow">A small world of work &amp; play</p>
-          <h1>Welcome to my office</h1>
-          <p className="welcome-instructions">Click around and see what you find — or use the menu for a quicker way through.</p>
+          <p className="eyebrow">WHERE CHAOS &amp; PENGUINS LIVE</p>
+          <h1>Welcome to Gunther’s Room</h1>
+          <p className="welcome-instructions">Click around and see what you find — or use the menu if you’d like Gunther to guide you.</p>
           <p className="discovery-count" aria-live="polite">{discovered.length} of {sceneObjects.length} discovered</p>
         </div>
         {lightingMode && <div className="lighting-mode-toast" role="status" aria-live="polite">{lightingMode} lighting</div>}
