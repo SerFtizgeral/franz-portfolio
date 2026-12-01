@@ -29,9 +29,9 @@ Choose **Menu ? Color Theme** to preview and select a room palette. The office r
 
 Gunther explores the floor on his own. His energy, happiness, curiosity, tiredness, and attention influence a Yuka state machine that chooses between exploring, watching, playing, and resting. Night makes him seek a resting spot sooner. Hover to see his name, or click, tap, or focus the pet and press Enter or Space to greet him. Waking a sleeping Gunther starts a gentle stretch.
 
-All decisions run locally. The walkable area leaves clearance around the cabinet and adapts to the visible floor and mobile welcome text. React Three Fiber drives the existing Three.js renderer and pauses it in hidden tabs. Reduced motion keeps Gunther in place. His GLB contains head and eye pivots and wing morphs, with no skeleton or authored animation clips. His waddle articulates the existing feet in step with traveled distance.
+All decisions run locally. The walkable area leaves clearance around the cabinet and adapts to the visible floor and mobile welcome text. React Three Fiber drives the existing Three.js renderer and pauses it in hidden tabs. Reduced motion keeps Gunther in place. His shark suit bends between the chest and head joints. Separate eye pivots and flipper morphs handle blinking and flapping. His waddle articulates the existing feet in step with traveled distance.
 
-The character adapts Fraser Gray’s *Penguin!* with rounder proportions, larger eyes, articulated head and eye pivots, and flipper poses. [Original model](https://sketchfab.com/3d-models/penguin-96f822d917c54d7f932e4d2e61074fa2) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+The earlier penguin model is credited to Fraser Gray. [Original model](https://sketchfab.com/3d-models/penguin-96f822d917c54d7f932e4d2e61074fa2) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
 ## Project structure
 

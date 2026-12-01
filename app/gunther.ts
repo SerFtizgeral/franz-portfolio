@@ -1,7 +1,7 @@
 import type { Group, Mesh, MeshStandardMaterial } from 'three';
 import type { GuntherBrain } from './gunther-ai';
 
-// The GLB has no bones or clips. Each disconnected foot receives translation
+// Each disconnected foot receives translation
 // and rotation morphs so its sole can remain planted while the body turns.
 function rigFeet(THREE: typeof import('three'), feet: Mesh) {
   const geometry = feet.geometry;
