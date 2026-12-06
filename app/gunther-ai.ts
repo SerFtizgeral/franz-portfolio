@@ -1,21 +1,23 @@
 import { GameEntity, State, StateMachine } from 'yuka';
-import { GuntherFloor, type FloorPoint } from './gunther-floor';
+import { GuntherFloor, type FloorPoint, type RoomId } from './gunther-floor';
 
 const durations = {
   perch: [3.4, 4.4], returnChair: [0, 0], alignChair: [1.0, 1.0], climb: [1.0, 1.0],
   settle: [1.32, 1.32], edge: [0.82, 0.82], dismount: [0.85, 0.85], land: [0.4, 0.4],
   idle: [1.8, 4.2], look: [2.2, 4.8], flap: [1.3, 2.3], jump: [0.96, 0.96],
-  wander: [0, 0], explore: [0, 0], approach: [0, 0], findBed: [0, 0],
+  wander: [0, 0], explore: [0, 0], approach: [0, 0], findBed: [0, 0], travel: [0, 0],
   sit: [3.5, 7.5], sleep: [9, 15], stretch: [1.5, 2.3],
 } as const;
 export type PetAction = keyof typeof durations;
 const between = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
 const unit = (value: number) => Math.min(1, Math.max(0, value));
-const walking = (id: PetAction) => id === 'wander' || id === 'explore' || id === 'approach' || id === 'findBed' || id === 'returnChair';
+const walking = (id: PetAction) => id === 'wander' || id === 'explore' || id === 'approach' ||
+  id === 'findBed' || id === 'returnChair' || id === 'travel';
 
 const chairMotion = (action: PetAction) => ['alignChair','climb','settle','perch','edge','dismount','land'].includes(action);
 const ease = (t: number) => t * t * (3 - 2 * t);
 const angleDifference = (from: number, to: number) => Math.atan2(Math.sin(to-from), Math.cos(to-from));
+type Chair = FloorPoint & { height: number; edgeHeight: number; yaw: number };
 
 class PetState extends State<GuntherBrain> {
   constructor(readonly id: PetAction) { super(); }
@@ -34,6 +36,8 @@ export class GuntherBrain extends GameEntity {
   speed = 0;
   distance = 0;
   greeting = false;
+  private currentRoom: RoomId = 'main';
+  private requestedRoom: RoomId | null = null;
   private path: FloorPoint[] = [];
   private previousPlace: FloorPoint;
   private cursor: FloorPoint | null = null;
@@ -45,7 +49,8 @@ export class GuntherBrain extends GameEntity {
   private greetedFor = 0;
   private wakingGrace = 0;
   private nestled = false;
-  private chair?: FloorPoint & { height: number; edgeHeight: number; yaw: number };
+  private chair?: Chair;
+  private departureChair?: Chair;
   private chairCooldown = 0;
   private entryYaw = 0;
   private entryDistance = 0;
@@ -59,6 +64,20 @@ export class GuntherBrain extends GameEntity {
     this.machine.changeTo('idle');
   }
 
+  get room() { return this.currentRoom; }
+  get targetRoom() { return this.requestedRoom; }
+
+  travelTo(room: RoomId) {
+    if (!this.floor.connection || this.requestedRoom || room === this.currentRoom) return false;
+    this.requestedRoom = room;
+    this.cursor = null;
+    if (this.chair && chairMotion(this.action) && this.action !== 'alignChair') {
+      this.departureChair = this.chair;
+      if (this.action === 'perch') this.machine.changeTo('edge');
+    } else if (this.action !== 'jump') this.machine.changeTo('travel');
+    return true;
+  }
+
   registerChair(x: number, z: number, height: number, yaw: number, spawn: boolean, edgeHeight = height) {
     this.chair = { x, z, height, edgeHeight, yaw };
     if (!spawn) return;
@@ -68,24 +87,31 @@ export class GuntherBrain extends GameEntity {
   }
 
   resize(next: GuntherFloor) {
-    if (chairMotion(this.action) && next.mobile === this.floor.mobile) {
-      this.floor = next;
+    const layoutChanged = next.mobile !== this.floor.mobile;
+    this.floor = next;
+    this.cursor = null;
+    if (this.requestedRoom) {
+      if (this.action === 'travel') this.path = next.travelRoute(this.position, this.requestedRoom);
       return;
     }
-    if (this.chair && next.mobile !== this.floor.mobile) {
+    if (chairMotion(this.action)) {
+      if (!layoutChanged) return;
       this.chair = undefined;
+      this.position.set(next.home.x, 0, next.home.z);
       this.machine.changeTo('idle');
+      return;
     }
-    const p = next.mobile === this.floor.mobile ? next.project(this.position) : next.home;
-    this.floor = next;
-    this.position.set(p.x, 0, p.z);
-    this.cursor = null;
-    this.previousPlace = p;
-    if (walking(this.action)) this.machine.changeTo('idle');
+    if (this.action === 'returnChair' && (layoutChanged || !next.contains(this.chairLanding()))) {
+      this.machine.changeTo('idle');
+      return;
+    }
+    if (walking(this.action) && this.path.length) {
+      this.path = next.route(this.position, this.path[this.path.length - 1], this.currentRoom);
+    }
   }
 
   pointAt(floorPoint: FloorPoint | null) {
-    this.cursor = floorPoint && this.floor.contains(floorPoint) ? floorPoint : null;
+    this.cursor = !this.requestedRoom && floorPoint && this.floor.contains(floorPoint, this.currentRoom) ? floorPoint : null;
   }
 
   pet() {
@@ -93,7 +119,7 @@ export class GuntherBrain extends GameEntity {
     n.happiness = unit(n.happiness + 0.18);
     n.attention = 1;
     this.greetedFor = 1.4;
-    if (chairMotion(this.action)) return;
+    if (this.requestedRoom || chairMotion(this.action)) return;
     if (this.action === 'sleep' || this.action === 'sit' || this.action === 'findBed') {
       this.wakingGrace = 12;
       this.machine.changeTo('stretch');
@@ -103,6 +129,7 @@ export class GuntherBrain extends GameEntity {
   }
 
   begin(action: PetAction) {
+    const carryMomentum = action === 'travel' && walking(this.action);
     this.nestled = action === 'sit' && this.action === 'findBed';
     this.entryYaw = this.yaw;
     this.entryDistance = this.distance;
@@ -111,24 +138,35 @@ export class GuntherBrain extends GameEntity {
     const [lo, hi] = durations[action];
     this.duration = between(lo, hi);
     this.path = [];
-    this.speed = 0;
-    this.angularVelocity = 0;
+    if (!carryMomentum) {
+      this.speed = 0;
+      this.angularVelocity = 0;
+    }
     this.thinkIn = 0;
     if (!walking(action)) return;
+    if (action === 'travel' && this.requestedRoom) {
+      this.path = this.floor.travelRoute(this.position, this.requestedRoom);
+      this.pace = 1.83;
+      return;
+    }
     let destination: FloorPoint;
     if (action === 'returnChair') destination = this.chairLanding();
     else if (action === 'findBed') destination = this.floor.restingSpot(this.position);
     else if (action === 'approach' && this.cursor) {
       destination = { ...this.cursor };
       this.cursorCooldown = between(20, 36);
-    } else destination = this.floor.destination(this.position, action === 'explore', this.previousPlace);
+    } else destination = this.floor.destination(this.position, action === 'explore', this.previousPlace, this.currentRoom);
     this.previousPlace = { x: this.position.x, z: this.position.z };
-    this.path = this.floor.route(this.position, destination);
+    this.path = this.floor.route(this.position, destination, this.currentRoom);
     this.pace = between(0.48, 0.81) * (action === 'findBed' ? 0.84 : 1);
   }
 
   private choose() {
     const { energy, happiness, curiosity, attention, tiredness } = this.needs;
+    if (this.currentRoom === 'bathroom') {
+      if (!this.reduced && !this.near && Math.random() < 0.53) return 'wander';
+      return Math.random() < 0.65 ? 'look' : 'idle';
+    }
     // A weighted draw keeps decisions varied. High-need sleep and recovery
     // have explicit priorities; the other activities compete on utility.
     const choices: [PetAction, number][] = [
@@ -158,6 +196,16 @@ export class GuntherBrain extends GameEntity {
   }
 
   consider() {
+    if (this.requestedRoom) {
+      if (this.action === 'travel') {
+        if (this.path.length) return;
+        this.currentRoom = this.requestedRoom;
+        this.requestedRoom = null;
+        this.previousPlace = { x: this.position.x, z: this.position.z };
+        this.machine.changeTo('look');
+      } else if (this.action === 'jump' && this.elapsed >= this.duration) this.machine.changeTo('travel');
+      return;
+    }
     if (walking(this.action)) {
       if (this.path.length) return;
       this.machine.changeTo(this.action === 'returnChair' ? 'alignChair' : this.action === 'findBed' ? 'sit' : 'look');
@@ -180,6 +228,7 @@ export class GuntherBrain extends GameEntity {
     const remaining = Math.hypot(dx, dz);
     if (remaining < 0.004) {
       this.position.set(waypoint.x, 0, waypoint.z);
+      this.distance += remaining;
       this.path.shift();
       this.thinkIn = 0;
       return;
@@ -194,9 +243,14 @@ export class GuntherBrain extends GameEntity {
     const alignment = Math.abs(angleDifference(this.yaw, desired));
     const turn = Math.max(0, Math.cos(alignment)) ** 2;
     const cornerSpeed = next ? 1 - Math.min(0.65, corner / Math.PI * 0.7) * Math.max(0, 1 - remaining / 0.7) : 1;
-    const cruise = this.pace * turn * cornerSpeed * Math.min(1, 0.32 + remaining * 2.4);
-    this.speed += (cruise - this.speed) * (1 - Math.exp(-8 * dt));
-    const step = Math.min(remaining, this.speed * dt);
+    const travelling = this.action === 'travel';
+    const brake = travelling ? (next ? 1 : Math.min(1, Math.sqrt(5.2 * remaining) / this.pace))
+      : Math.min(1, 0.32 + remaining * 2.4);
+    const cruise = this.pace * turn * cornerSpeed * brake;
+    const response = travelling && cruise > this.speed ? 4.6 : 8;
+    this.speed += (cruise - this.speed) * (1 - Math.exp(-response * dt));
+    const heading = travelling ? Math.max(0, Math.min(1, 2 * Math.cos(alignment))) : 1;
+    const step = Math.min(remaining, this.speed * heading * dt);
     this.position.x += dx / remaining * step;
     this.position.z += dz / remaining * step;
     this.distance += step;
@@ -215,14 +269,13 @@ export class GuntherBrain extends GameEntity {
     } else this.yaw += step;
   }
 
-  private chairLanding(): FloorPoint {
-    const seat = this.chair!;
+  private chairLanding(seat = this.chair!): FloorPoint {
     return { x: seat.x + Math.sin(seat.yaw) * 1.75, z: seat.z + Math.cos(seat.yaw) * 1.75 };
   }
 
   private animateChair(dt: number) {
-    const seat = this.chair!;
-    const end = this.chairLanding();
+    const seat = (this.departureChair ?? this.chair)!;
+    const end = this.chairLanding(seat);
     const t = unit(this.elapsed / this.duration);
     const blend = ease(t);
     const edge = 0.18; // fraction of the cushion-to-floor path still supported by the seat
@@ -232,7 +285,7 @@ export class GuntherBrain extends GameEntity {
     switch (this.action) {
       case 'perch':
         this.needs.energy = unit(this.needs.energy + dt * 0.01);
-        if (t === 1 && !this.reduced) this.machine.changeTo('edge');
+        if (this.requestedRoom || (t === 1 && !this.reduced)) this.machine.changeTo('edge');
         return;
       case 'alignChair':
         this.yaw = this.entryYaw + angleDifference(this.entryYaw, inward) * blend;
@@ -263,7 +316,8 @@ export class GuntherBrain extends GameEntity {
       case 'land':
         if (t === 1) {
           this.chairCooldown = between(26, 48);
-          this.machine.changeTo(this.reduced ? 'sit' : 'wander');
+          this.departureChair = undefined;
+          this.machine.changeTo(this.requestedRoom ? 'travel' : this.reduced ? 'sit' : 'wander');
         }
         return;
       default: return;
@@ -285,7 +339,9 @@ export class GuntherBrain extends GameEntity {
       return;
     }
     this.chairCooldown -= dt;
-    if (reduced && walking(this.action)) this.machine.changeTo('sit');
+    if (reduced && walking(this.action) && !this.requestedRoom) {
+      this.machine.changeTo(this.currentRoom === 'bathroom' ? 'look' : 'sit');
+    }
     this.elapsed += dt;
     this.greetedFor = Math.max(0, this.greetedFor - dt);
     this.greeting = this.greetedFor > 0;
@@ -301,7 +357,8 @@ export class GuntherBrain extends GameEntity {
     if (moving) this.walk(dt);
     else if (!asleep && !reduced) {
       // Face the visitor again when pausing to observe the room.
-      this.turnToward(0, dt, true);
+      const inspecting = this.currentRoom === 'bathroom' && this.action === 'look' && this.position.z < 2.6;
+      this.turnToward(inspecting ? Math.PI : 0, dt, true);
     }
     this.thinkIn -= dt;
     if (this.thinkIn <= 0 || (this.action === 'jump' && this.elapsed >= this.duration)) {

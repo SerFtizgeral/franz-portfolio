@@ -20,7 +20,7 @@ export function createHoverTint(THREE: typeof import('three')) {
     for (const root of Array.isArray(target) ? target : [target]) {
       root.traverse(object => {
         const mesh = object as Mesh;
-        if (!mesh.isMesh) return;
+        if (!mesh.isMesh || mesh.userData.skipHoverTint) return;
         const original = mesh.material as MeshStandardMaterial | MeshStandardMaterial[];
         meshes.set(mesh, original);
         mesh.material = Array.isArray(original) ? original.map(copy) : copy(original);

@@ -34,7 +34,7 @@ function rigFeet(THREE: typeof import('three'), feet: Mesh) {
   const angle = [0, 0], startAngle = [0, 0];
   const target = new THREE.Vector3(), local = new THREE.Vector3();
   let lastYaw = 0, lastDistance = 0, phase = 0, initialized = false;
-  return (yaw: number, distance: number, enabled: boolean, dt: number) => {
+  return (yaw: number, distance: number, enabled: boolean, dt: number, travel: boolean) => {
     feet.updateWorldMatrix(true, false);
     if (!enabled) {
       weights.fill(0); initialized = false; return 0;
@@ -44,10 +44,10 @@ function rigFeet(THREE: typeof import('three'), feet: Mesh) {
       lastYaw = yaw; lastDistance = distance; initialized = true;
     }
     const rotation = Math.atan2(Math.sin(yaw - lastYaw), Math.cos(yaw - lastYaw));
-    const travel = Math.abs(distance - lastDistance);
+    const movement = Math.abs(distance - lastDistance);
     lastYaw = yaw; lastDistance = distance;
     const previous = Math.floor(phase);
-    const activity = travel / 0.225 + Math.abs(rotation) / 0.30;
+    const activity = movement / (travel ? 0.34 : 0.225) + Math.abs(rotation) / 0.30;
     phase += activity > 0.00001 ? activity : (phase % 1 > 0.001 ? Math.min(dt * 2.5, 1 - phase % 1) : 0);
     const current = Math.floor(phase), side = current % 2;
     if (current !== previous) {
@@ -56,6 +56,13 @@ function rigFeet(THREE: typeof import('three'), feet: Mesh) {
     const t = phase - current;
     if (activity > 0.000001 || t > 0.001) {
       target.copy(centers[side]); feet.localToWorld(target);
+      // Set the swinging foot a little ahead of the center at a brisk pace.
+      // Once planted the opposite foot stays fixed in world space.
+      if (travel) {
+        const reach = Math.min(0.15, movement / Math.max(0.001, dt) * 0.10);
+        target.x += Math.sin(yaw) * reach;
+        target.z += Math.cos(yaw) * reach;
+      }
       const blend = t * t * (3 - 2 * t);
       anchors[side].lerpVectors(starts[side], target, blend);
       angle[side] = startAngle[side] + Math.atan2(Math.sin(yaw - startAngle[side]), Math.cos(yaw - startAngle[side])) * blend;
@@ -69,7 +76,7 @@ function rigFeet(THREE: typeof import('three'), feet: Mesh) {
       weights[i * 5 + 3] = Math.sin(turn);
       weights[i * 5 + 4] = Math.cos(turn) - 1;
     }
-    return Math.sin(phase * Math.PI);
+    return phase * Math.PI;
   };
 }
 
@@ -79,6 +86,7 @@ export function createGunther(THREE: typeof import('three'), model: Group) {
   root.userData.preserveImportedAsset = true;
   root.add(model);
   const chest = model.getObjectByName('Chest')!;
+  const chestHeight = chest.position.y;
   const head = model.getObjectByName('Head')!;
   const eyes = ['EyeLeft', 'EyeRight'].map(name => {
     const eye = model.getObjectByName(name)!;
@@ -96,6 +104,8 @@ export function createGunther(THREE: typeof import('three'), model: Group) {
   function update(dt: number, reduced: boolean, near: boolean, gazeX: number, gazeY: number, brain: GuntherBrain, hasPointer: boolean) {
     const damp = (from: number, to: number, rate: number) => THREE.MathUtils.damp(from, to, rate, dt);
     const action = brain.action;
+    const travelling = action === 'travel';
+    const gaitEnabled = !reduced || brain.targetRoom !== null;
     time += dt;
     const t = reduced ? 0 : time;
     const watching = !reduced && hasPointer && action === 'look' && brain.needs.attention > 0.28;
@@ -106,8 +116,7 @@ export function createGunther(THREE: typeof import('three'), model: Group) {
     const settling = action === 'settle' && phaseTime > 0.45;
     seat = action === 'perch' ? 1 : damp(seat, action === 'sit' || action === 'sleep' || settling ? 1 : 0, 5.5);
     sleepy = damp(sleepy, action === 'sleep' ? 1 : 0, 3.6);
-    gait = damp(gait, reduced ? 0 : Math.min(1, brain.speed / 0.32), 11);
-    const phase = brain.distance / 0.45 * Math.PI * 2;
+    gait = damp(gait, gaitEnabled ? Math.min(1, brain.speed / 0.32) : 0, 11);
 
     const progress = reduced ? 1 : Math.min(1, brain.elapsed / Math.max(0.001, brain.duration));
     const jump = action === 'jump' ? progress : 1;
@@ -125,12 +134,15 @@ export function createGunther(THREE: typeof import('three'), model: Group) {
     const breath = Math.sin(t * (2.25 - sleepy * 0.85));
     root.position.y = 0.27 * arc;
     root.rotation.y = brain.yaw;
-    const grounded = !reduced && ['idle', 'look', 'flap', 'wander', 'explore', 'approach', 'findBed', 'returnChair'].includes(action);
-    const weightShift = feet(brain.yaw, brain.distance, grounded, dt);
+    const grounded = gaitEnabled && ['idle', 'look', 'flap', 'wander', 'explore', 'approach', 'findBed', 'returnChair', 'travel'].includes(action);
+    const footPhase = feet(brain.yaw, brain.distance, grounded, dt, travelling);
+    const phase = travelling ? footPhase : brain.distance / 0.45 * Math.PI * 2;
+    const weightShift = Math.sin(footPhase);
+    chest.position.y = chestHeight + (travelling ? Math.sin(phase) ** 2 * gait * 0.022 : 0);
     chest.scale.set(1 - breath * 0.006 + crouch * 0.038 + seat * 0.055,
       1 + breath * 0.014 - crouch * 0.083 - seat * 0.23 + stretch * 0.10,
       1 - breath * 0.005 + seat * 0.055);
-    turnLean = damp(turnLean, reduced ? 0 : -THREE.MathUtils.clamp(brain.angularVelocity, -1.5, 1.5) * (0.035 + gait * 0.025), 5);
+    turnLean = damp(turnLean, gaitEnabled ? -THREE.MathUtils.clamp(brain.angularVelocity, -1.5, 1.5) * (0.035 + gait * 0.025) : 0, 5);
     chest.rotation.z = Math.sin(t * 1.04) * 0.019 * (1 - sleepy) + gait * Math.cos(phase) * 0.095 + turnLean + weightShift * Math.min(1, Math.abs(brain.angularVelocity)) * 0.035;
     const scan = !reduced && action === 'look' ? Math.sin(brain.elapsed * 1.5) : 0;
     const curious = reduced ? 0 : Math.pow(Math.max(0, Math.sin(t * 0.69)), 5);
@@ -144,8 +156,9 @@ export function createGunther(THREE: typeof import('three'), model: Group) {
     for (const { eye, height } of eyes) eye.scale.y = height * (1 - 0.96 * Math.max(blink, sleepy) - 0.10 * arc * (1 - blink));
     const flutter = action === 'flap' && !reduced ? 0.78 * Math.sin(Math.PI * progress) * (0.5 + 0.5 * Math.sin(t * 15)) : 0;
     const flap = Math.max(balance * 0.72, flutter, stretch * 0.82, arc * (0.44 + 0.55 * Math.sin(air * Math.PI * 2) ** 2));
-    wings[0] = damp(wings[0], flap + gait * 0.12, 18);
-    wings[1] = damp(wings[1], Math.max(flap, near && !reduced ? attention * 0.32 : 0) + gait * 0.12, 18);
+    const wingBalance = travelling ? Math.sin(phase) * gait * 0.048 : 0;
+    wings[0] = damp(wings[0], flap + gait * 0.12 + wingBalance, 18);
+    wings[1] = damp(wings[1], Math.max(flap, near && !reduced ? attention * 0.32 : 0) + gait * 0.12 - wingBalance, 18);
     return happy;
   }
   return { root, update };

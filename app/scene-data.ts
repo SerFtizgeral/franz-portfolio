@@ -35,9 +35,9 @@ export const sceneObjects: SceneObject[] = [
   {
     id: 'pintura',
     label: 'Pintura',
-    objectName: 'Chessboard',
-    desktop: [3.75, 5.48, 0.27],
-    mobile: [0.75, 3.79, 0.27],
+    objectName: 'Standing photo frame',
+    desktop: [3.75, 5.40, 0.15],
+    mobile: [0.5, 3.9, 0.15],
   },
   {
     id: 'skills',

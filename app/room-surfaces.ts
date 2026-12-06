@@ -2,8 +2,8 @@ import type * as Three from 'three';
 
 type ThreeModule = typeof Three;
 
-// Tiled, low-contrast wood reflectance. Use object-space grain coordinates
-// so a stile, a shelf board and a floorboard each follow their long axis.
+// Tiled, low-contrast wood reflectance. Object-space coordinates keep grain
+// along the long axis of both vertical stiles and horizontal shelf boards.
 export function createWoodGrain(THREE: ThreeModule) {
   const width = 256, height = 128;
   const pixels = new Uint8Array(width * height * 4);
@@ -40,34 +40,44 @@ export function mapWoodGrain(geometry: Three.BoxGeometry, upright: boolean) {
   }
 }
 
-// A projected light mask. The black mullions and feathered edges modulate
-// incident light on whichever room surfaces the beam reaches.
-export function createWindowLight(THREE: ThreeModule) {
-  const mask = document.createElement('canvas');
-  mask.width = mask.height = 256;
-  const ctx = mask.getContext('2d')!;
-  ctx.fillStyle = 'black';
-  ctx.fillRect(0, 0, 256, 256);
-  ctx.save();
-  ctx.transform(1, 0.39, -0.04, 1, 0, -51);
-  ctx.filter = 'blur(2.7px)';
-  ctx.fillStyle = 'white';
-  for (let row = 0; row < 3; row++) {
-    for (let column = 0; column < 2; column++) {
-      ctx.fillRect(42 + column * 86, 58 + row * 46, 80, 40);
-    }
+export function loadRoomTexture(
+  THREE: ThreeModule, url: string, anisotropy: number, fallback: readonly [number, number, number],
+  apply: (texture: Three.Texture) => void, wrapping: Three.Wrapping = THREE.ClampToEdgeWrapping,
+) {
+  const preview = new THREE.DataTexture(new Uint8Array([...fallback, 255]), 1, 1);
+  preview.colorSpace = THREE.SRGBColorSpace;
+  preview.needsUpdate = true;
+  apply(preview);
+
+  let disposed = false;
+  let previewInUse = true;
+  const texture = new THREE.TextureLoader().load(url, (loaded) => {
+    if (disposed) return;
+    apply(loaded);
+    preview.dispose();
+    previewInUse = false;
+  });
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = anisotropy;
+  texture.wrapS = texture.wrapT = wrapping;
+  return () => {
+    disposed = true;
+    if (previewInUse) preview.dispose();
+    texture.dispose();
+  };
+}
+
+export function mapPlaster(wall: Three.Mesh<Three.BufferGeometry>, frontZ: number) {
+  const { position, normal, uv } = wall.geometry.attributes;
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i) * wall.scale.x + wall.position.x;
+    const y = position.getY(i) * wall.scale.y + wall.position.y;
+    const z = position.getZ(i) + wall.position.z;
+    if (Math.abs(normal.getZ(i)) > 0.5) uv.setXY(i, x / 6, y / 6);
+    else if (Math.abs(normal.getX(i)) > 0.5) uv.setXY(i, (x + z - frontZ) / 6, y / 6);
+    else uv.setXY(i, x / 6, (y + z - frontZ) / 6);
   }
-  ctx.restore();
-  const falloff = ctx.createRadialGradient(72, 104, 20, 98, 116, 119);
-  falloff.addColorStop(0, 'transparent');
-  falloff.addColorStop(0.67, 'rgba(0,0,0,.22)');
-  falloff.addColorStop(1, 'black');
-  ctx.fillStyle = falloff;
-  ctx.fillRect(0, 0, 256, 256);
-  const windowLight = new THREE.SpotLight(0xffffff, 0, 28, 0.46, 0.65, 2);
-  windowLight.name = 'Window light';
-  windowLight.map = new THREE.CanvasTexture(mask);
-  return windowLight;
+  uv.needsUpdate = true;
 }
 
 function scalarTexture(THREE: ThreeModule, size: number, sample: (u: number, v: number) => number) {

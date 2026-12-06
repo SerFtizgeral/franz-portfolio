@@ -130,6 +130,7 @@ export default function SceneExperience() {
           onHoverChange={setHoveredObject}
           onActivate={openObject}
           onLightingModeChange={setLightingMode}
+          pausePinturaPreview={activeObject !== null || book !== null}
         />
 
         <div className="scene-controls" aria-label="Office controls">

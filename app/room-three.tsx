@@ -3,12 +3,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { gsap } from 'gsap';
 import { daylightModes, defaultOfficeTheme, type LightingMode, type OfficeTheme } from './office-themes';
-import { createWindowLight, createRoomOcclusion, createWoodGrain, mapFloorOcclusion, mapWoodGrain } from './room-surfaces';
+import { createRoomOcclusion, createWoodGrain, loadRoomTexture, mapFloorOcclusion, mapPlaster, mapWoodGrain } from './room-surfaces';
+import { addVintageRug, mapWalnutFloor, rugLift, RUG_PILE_HEIGHT } from './room-flooring';
+import { createStudioWindow } from './room-window';
+import { bathMatLift, createBathroom } from './room-bathroom';
+import { addBathroomDoorway, roomExtension } from './room-connection';
 import { arrangeFurniture, fitFloorLampLight } from './furniture-layout';
-import { GuntherFloor } from './gunther-floor';
+import { GuntherFloor, type RoomId } from './gunther-floor';
 import { createGunther } from './gunther';
 import { createHoverTint, type HoverTarget } from './scene-hover';
 import { sceneObjects, scenePoint, type SceneObjectId } from './scene-data';
+import { mediaPath } from './media';
 
 import { animateBook, type BookControls } from './book-reader';
 
@@ -24,6 +29,7 @@ type RoomSceneProps = {
   onLightingModeChange: (mode: LightingMode) => void;
   onSpeakerClick: () => void;
   musicState: { playing: boolean; connected: boolean };
+  pausePinturaPreview: boolean;
 };
 
 type ScreenAnchor = { left: string; top: string };
@@ -45,13 +51,22 @@ type SceneAssetAnchors = {
 };
 
 const FLOOR_TOP = -0.03;
+const WALL_FRONT = -1.325;
+const WALL_DEPTH = 0.45;
+const desktopWindow = { x: -6.76, y: 4.43, width: 1.42, height: 1.98 };
+const portraitWindow = { x: -4.13, y: 6.3, width: 1.88, height: 2.24 };
+// Keep the existing ground shadow visible across both wood and rug.
+const PET_SHADOW_Y = FLOOR_TOP + RUG_PILE_HEIGHT + 0.001;
 const SHELF_BACK = -0.58;
 const SHELF_FRONT = 0.32;
 const SPEAKER_TARGET_HEIGHT = 0.56;
 const TOP_SHELF_ART_BOTTOM_Y = -0.2825;
 const ARTWORK_SCALE_MOBILE = 0.48;
 
-export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, hoveredObject, showHints, onHoverChange, onActivate, onLightingModeChange, onSpeakerClick, musicState }: RoomSceneProps) {
+export default function RoomThree({
+  bookControls, bookPage, onBookPhase, theme, hoveredObject, showHints, onHoverChange, onActivate,
+  onLightingModeChange, onSpeakerClick, musicState, pausePinturaPreview,
+}: RoomSceneProps) {
   const currentTheme = useRef(theme);
   const refreshTheme = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
@@ -62,9 +77,16 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
   const host = useRef<HTMLDivElement>(null);
   const petButton = useRef<HTMLButtonElement>(null);
   const lampButton = useRef<HTMLButtonElement>(null);
+  const windowButton = useRef<HTMLButtonElement>(null);
   const speakerButton = useRef<HTMLButtonElement>(null);
   const musicStatus = useRef(musicState);
   useEffect(() => { musicStatus.current = musicState; }, [musicState]);
+  const previewPaused = useRef(pausePinturaPreview);
+  const syncPreview = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => {
+    previewPaused.current = pausePinturaPreview;
+    syncPreview.current?.();
+  }, [pausePinturaPreview]);
   const telephoneButton = useRef<HTMLButtonElement>(null);
   const petFocused = useRef(false);
   const greetPet = useRef<() => void>(() => {});
@@ -76,7 +98,13 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
   const [anchors, setAnchors] = useState<ScreenAnchors>({});
   const [sceneUnavailable, setSceneUnavailable] = useState(false);
   const [lampHovered, setLampHovered] = useState(false);
+  const [windowHovered, setWindowHovered] = useState(false);
+  const [windowOpen, setWindowOpen] = useState(false);
+  const [currentRoom, setCurrentRoom] = useState<RoomId>('main');
+  const [roomTraveling, setRoomTraveling] = useState(false);
+  const requestRoom = useRef<(room: RoomId) => void>(() => {});
   const cycleLighting = useRef<() => void>(() => {});
+  const toggleWindow = useRef<() => void>(() => {});
 
   useEffect(() => { activate.current = onActivate; }, [onActivate]);
   useEffect(() => { hoverChange.current = onHoverChange; }, [onHoverChange]);
@@ -127,41 +155,102 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
 
       const hemisphere = new THREE.HemisphereLight('#fff0d0', '#302317', 1.55);
       scene.add(hemisphere);
-      const keyLight = new THREE.SpotLight('#ffe0a0', 220, 50, 0.97, 0.88, 2);
-      keyLight.name = 'Studio key';
-      keyLight.position.set(-5.5, 9, 8);
-      keyLight.castShadow = true;
-      keyLight.shadow.camera.near = 0.5;
-      keyLight.shadow.camera.far = 50;
-      keyLight.shadow.bias = -0.00018;
-      keyLight.shadow.radius = 3;
-      scene.add(keyLight, keyLight.target);
+      const sunlight = new THREE.SpotLight('#fff0d8', 0, 37, 0.23, 0.36, 2);
+      sunlight.name = 'Sunlight through the studio window';
+      sunlight.castShadow = true;
+      sunlight.shadow.camera.near = 4;
+      sunlight.shadow.camera.far = 37;
+      sunlight.shadow.mapSize.set(1024, 1024);
+      sunlight.shadow.bias = -0.00025;
+      sunlight.shadow.normalBias = 0.012;
+      scene.add(sunlight, sunlight.target);
       const fill = new THREE.PointLight('#f4ad47', 18, 18, 2);
       fill.position.set(3.3, 5.3, 3.4);
       scene.add(fill);
-      const windowLight = createWindowLight(THREE);
-      scene.add(windowLight, windowLight.target);
+      const interior = new THREE.SpotLight('#f5dfc3', 0, 34, 0.88, 0.94, 2);
+      interior.name = 'Soft interior fill';
+      interior.position.set(-4.4, 8.1, 7.2);
+      interior.castShadow = true;
+      interior.shadow.mapSize.set(512, 512);
+      interior.shadow.camera.near = 2;
+      interior.shadow.bias = -0.0003;
+      interior.shadow.normalBias = 0.018;
+      interior.shadow.radius = 3;
+      interior.shadow.intensity = 0.78;
+      interior.shadow.autoUpdate = false;
+      scene.add(interior, interior.target);
+      const skyBounce = new THREE.PointLight('#dce7f4', 0, 8, 2);
+      skyBounce.name = 'Diffuse light from the window reveal';
+      scene.add(skyBounce);
+      const daylight = { power: 0, outside: 1, bounce: 0 };
+      const outsideTint = new THREE.Color();
+      let windowAngle = 0;
+      let windowFrom = 0;
+      let windowStartedAt = 0;
+      let windowGoal = false;
+      let studioWindow: ReturnType<typeof createStudioWindow> | undefined;
+      let windowLayout = desktopWindow;
+      const windowPoint = new THREE.Vector3();
 
       const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
       const mouseAvailable = window.matchMedia('(any-hover: hover) and (any-pointer: fine)');
       let targetCameraX = 0;
       let trackingHover = false;
-      let fitBackdrop: (aspect: number) => void;
+      let fitBackdrop: (aspect: number, right: number) => void;
+      let extension = roomExtension(false, 1);
+      let bathroom: ReturnType<typeof createBathroom> | undefined;
+      let doorway: import('three').Group | undefined;
+      let transitionTarget: RoomId | null = null;
+      let previewAway = false;
+      let mainCenterX = 0;
+      let roomCenterX = 0;
+      let cameraPan = 0;
+      let mainCameraDistance = 17.2;
 
       const world = new THREE.Group();
       world.name = 'office-world';
       scene.add(world);
 
+      const basePath = (process.env.NEXT_PUBLIC_BASE_PATH ?? '').replace(/\/$/, '');
       const materials = createMaterials(THREE);
       const woodGrain = createWoodGrain(THREE);
-      for (const name of ['floor', 'shelf', 'shelfLight', 'shelfSide']) {
+      for (const name of ['shelf', 'shelfLight', 'shelfSide', 'baseboard', 'pinturaWalnut']) {
         const surface = material(materials, name);
         surface.map = woodGrain;
         surface.userData.woodGrain = true;
       }
+      const floorAnisotropy = Math.min(8, rendererInstance.capabilities.getMaxAnisotropy());
+      const floorFinish = material(materials, 'floor');
+      floorFinish.bumpScale = 0.028;
+      floorFinish.roughness = 0.94;
+      const rugFinish = material(materials, 'vintageRug');
+      rugFinish.roughness = 1;
+      const wallFinish = material(materials, 'wall');
+      wallFinish.roughness = 1;
+      wallFinish.bumpScale = 0.018;
+      wallFinish.shadowSide = THREE.DoubleSide;
+      const disposeWalnut = loadRoomTexture(
+        THREE, `${basePath}/media/walnut-hardwood.webp`, floorAnisotropy, [124, 83, 54],
+        (texture) => { floorFinish.map = floorFinish.bumpMap = texture; }, THREE.RepeatWrapping,
+      );
+      const disposeRug = loadRoomTexture(
+        THREE, `${basePath}/media/vintage-heriz-rug.webp`, floorAnisotropy, [143, 89, 61],
+        (texture) => { rugFinish.map = texture; },
+      );
+      const disposePlaster = loadRoomTexture(
+        THREE, `${basePath}/media/lime-plaster.webp`, 4, [222, 217, 207],
+        (texture) => { wallFinish.map = wallFinish.bumpMap = texture; }, THREE.MirroredRepeatWrapping,
+      );
+      const preview = createPinturaPreview(
+        THREE, material(materials, 'pinturaScreen'), motionPreference, () => previewPaused.current || previewAway,
+      );
+      syncPreview.current = preview.sync;
+      const neighborhood = new THREE.TextureLoader().load(`${basePath}/media/neighborhood-window.webp`);
+      neighborhood.colorSpace = THREE.SRGBColorSpace;
+      neighborhood.anisotropy = 4;
       const occlusion = createRoomOcclusion(THREE);
       material(materials, 'shelfBack').aoMap = occlusion.cubby;
-      material(materials, 'floor').aoMap = occlusion.plinth;
+      floorFinish.aoMap = occlusion.plinth;
       const tint = createHoverTint(THREE);
       const shelfContents = new WeakMap<import('three').Object3D, import('three').Object3D[]>();
       let shelves: ShelfCompartment[] = [];
@@ -176,7 +265,7 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
       const speakerPoint = new THREE.Vector3();
       let telephoneAsset: import('three').Group | undefined;
       let gunther: ReturnType<typeof createGunther> | undefined;
-      let floor = new GuntherFloor(false, 1);
+      let floor = new GuntherFloor(false, 1, -Infinity, extension);
       let brain: InstanceType<typeof GuntherBrain> | undefined;
       let petHovered = false;
       let wasHappy = false;
@@ -186,8 +275,18 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
       let lightingTransition: gsap.core.Timeline | undefined;
       let layoutKey = '';
 
+      toggleWindow.current = () => {
+        if (!studioWindow || reading) return;
+        windowGoal = !windowGoal;
+        setWindowOpen(windowGoal);
+        windowFrom = windowAngle;
+        windowStartedAt = performance.now();
+        rendererInstance.shadowMap.needsUpdate = true;
+      };
+
       function applyAppearance(animate = true) {
         const mode = daylightModes[lightingModeIndex];
+        bathroom?.setLighting(mode.name);
         const { surfaces, light } = currentTheme.current;
         lightingTransition?.kill();
         lightingTransition = undefined;
@@ -213,23 +312,33 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
         setColor(fog.color, surfaces.wall, mode.sky);
         setColor(hemisphere.color, light.sky, mode.sky);
         setColor(hemisphere.groundColor, light.ground, mode.ground);
-        setColor(keyLight.color, light.key, mode.key);
         setColor(fill.color, light.fill, mode.fill);
-        setColor(windowLight.color, light.window, mode.name === 'Night' ? mode.sky : mode.key);
+        setColor(interior.color, light.fill, '#f4dbbf');
+        setColor(sunlight.color, light.window, mode.sunColor);
+        setColor(skyBounce.color, light.sky, mode.sky);
+        setColor(outsideTint, mode.sky);
         if (floorLamp) {
           setColor(floorLamp.down.color, mode.lamp);
           setColor(floorLamp.spill.color, mode.lamp);
         }
         setValue(rendererInstance, { toneMappingExposure: mode.exposure * light.exposure });
         setValue(hemisphere, { intensity: mode.ambientIntensity * light.ambientGain });
-        setValue(windowLight, { intensity: mode.windowIntensity * light.windowGain });
-        setValue(keyLight, { intensity: mode.keyIntensity });
-        setValue(keyLight.position, { x: mode.keyPosition[0], y: mode.keyPosition[1], z: mode.keyPosition[2] });
+        setValue(daylight, { power: mode.sunPower * light.windowGain, outside: mode.outside, bounce: mode.windowBounce });
+        const targetX = (view.mobile ? -1.25 : -2.42) + mode.sunOffset[0];
+        const targetZ = 3.42 + mode.sunOffset[1];
+        const outsideDistance = 2.05;
+        setValue(sunlight.position, {
+          x: windowLayout.x + (windowLayout.x - targetX) * outsideDistance,
+          y: windowLayout.y + (windowLayout.y - FLOOR_TOP) * outsideDistance,
+          z: WALL_FRONT + (WALL_FRONT - targetZ) * outsideDistance,
+        });
+        setValue(sunlight.target.position, { x: targetX, y: FLOOR_TOP, z: targetZ });
         setValue(fill, { intensity: mode.fillIntensity * light.fillGain });
+        setValue(interior, { intensity: mode.fillIntensity * 1.42 });
         setValue(fill.position, light.fillOrigin === 'window'
-          ? { x: view.mobile ? -2.35 : -6.5, y: 2.3, z: 1.7 }
-          : { x: 3.3, y: 5.3, z: 3.4 });
-        setValue(keyLight.shadow, { radius: mode.shadowRadius, intensity: mode.shadowIntensity });
+          ? { x: windowLayout.x, y: windowLayout.y, z: -0.3 }
+          : { x: 2.8, y: 5.0, z: 5.4 });
+        setValue(sunlight.shadow, { radius: mode.shadowRadius, intensity: 1 });
         if (floorLamp) {
           setValue(floorLamp.down, { intensity: mode.lampIntensity * 0.64 });
           setValue(floorLamp.spill, { intensity: mode.lampIntensity * 0.26 });
@@ -248,18 +357,31 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
 
       function rebuild(mobile: boolean) {
         tint.clear();
+        studioWindow?.dispose();
+        bathroom?.dispose();
         disposeGroup(world, materials);
         plants = [];
         assetAnchors = {};
-        layoutKey = mobile ? 'mobile' : 'desktop';
+        layoutKey = `${mobile}/${extension.bathroomWidth}`;
 
-        keyLight.shadow.mapSize.setScalar(view.width < 1024 ? 1024 : 2048);
-        keyLight.target.position.set(mobile ? 0.2 : 2.45, mobile ? 3.6 : 2.5, -0.6);
         if (furniture) {
           arrangeFurniture(THREE, furniture, mobile, FLOOR_TOP);
           registerPetChair(false);
         }
-        fitBackdrop = addRoom(THREE, world, mobile, materials);
+        windowLayout = mobile ? portraitWindow : desktopWindow;
+        fitBackdrop = addRoom(THREE, world, mobile, materials, windowLayout);
+        bathroom = createBathroom(THREE, extension.bathroomWidth, FLOOR_TOP, mobile);
+        bathroom.setBoundary(extension.boundaryX);
+        world.add(bathroom.root);
+        doorway = addBathroomDoorway(THREE, world, FLOOR_TOP, wallFinish, material(materials, 'baseboard'));
+        doorway.position.x = extension.boundaryX;
+        studioWindow = createStudioWindow(THREE, windowLayout.width, windowLayout.height, neighborhood, woodGrain);
+        studioWindow.root.position.set(windowLayout.x, windowLayout.y, WALL_FRONT);
+        studioWindow.setPose(windowAngle, 0, motionPreference.matches);
+        world.add(studioWindow.root);
+        skyBounce.position.set(windowLayout.x + 0.22, windowLayout.y + 0.38, WALL_FRONT + 1.38);
+        interior.target.position.set(mobile ? -0.65 : 0.1, mobile ? 3.9 : 2.6, -0.35);
+        interior.shadow.needsUpdate = true;
         shelves = addObjects(THREE, world, mobile, materials, plants, assetAnchors, shelfContents);
         applyAppearance(false);
         if (plantAssetRoot && assetAnchors.plant) assetAnchors.plant.add(plantAssetRoot);
@@ -267,7 +389,7 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
         mountTelephone();
         placeSpeaker();
         const petAnchor = assetAnchors.penguin!;
-        petShadow.position.set(petAnchor.position.x, FLOOR_TOP + 0.001, petAnchor.position.z + 0.15);
+        petShadow.position.set(petAnchor.position.x, PET_SHADOW_Y, petAnchor.position.z + 0.15);
         updateAnchors();
       }
 
@@ -286,6 +408,7 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
               if (view.width < 768) point.x = bounds.max.x;
             }
           }
+          if (id === 'pintura') world.getObjectByName('pintura-print')?.getWorldPosition(point);
           point.project(camera);
           nextAnchors[id] = {
             left: `${((point.x + 1) / 2) * 100}%`,
@@ -297,6 +420,12 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
       }
 
       function updateMovingAnchors() {
+        if (studioWindow && windowButton.current) {
+          windowPoint.set(windowLayout.x, windowLayout.y - 0.13, WALL_FRONT + 0.075).project(camera);
+          windowButton.current.hidden = Math.abs(windowPoint.x) >= 1 || Math.abs(windowPoint.y) >= 1;
+          windowButton.current.style.left = `${(windowPoint.x + 1) * 50}%`;
+          windowButton.current.style.top = `${(1 - windowPoint.y) * 50}%`;
+        }
         if (floorLamp && lampButton.current) {
           floorLamp.down.getWorldPosition(lampPoint).project(camera);
           lampButton.current.hidden = false;
@@ -320,9 +449,20 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
 
       let reading: ReturnType<typeof animateBook> | null = null;
       let pointedBook: import('three').Object3D | undefined;
+      requestRoom.current = (destination) => {
+        if (disposed || reading || previewPaused.current || transitionTarget || !brain?.travelTo(destination)) return;
+        transitionTarget = destination;
+        previewAway = true;
+        preview.sync();
+        setRoomTraveling(true);
+        targetCameraX = 0;
+        pointedBook = undefined;
+        brain.pointAt(null);
+        showHover(null);
+      };
       bookControls.current = {
         open(id) {
-          if (reading || !bookPage.current) return false;
+          if (reading || transitionTarget || brain?.room === 'bathroom' || !bookPage.current) return false;
           const rows = world.getObjectByName('books')?.children.filter(row => row.userData.portfolioId === id);
           if (!rows?.length) return false;
           const anchor = new THREE.Vector3(...scenePoint(id,view.mobile));
@@ -333,13 +473,41 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
           showHover(null);
           tint.clear();
           reading = animateBook(THREE,scene,camera,book,bookPage.current,view.width,view.height,motionPreference.matches,
-            ()=>onBookPhase('open'),()=>{reading=null;targetCameraX=camera.position.x-(view.mobile ? -1.45 : 0);onBookPhase('returned');});
+            () => onBookPhase('open'), () => {
+              reading = null;
+              targetCameraX = cameraPan = camera.position.x - mainCenterX;
+              onBookPhase('returned');
+            });
           return true;
         },
         close() { reading?.close(); }
       };
       let shadowElapsed = 0;
+      let interiorShadowElapsed = 0;
       let slowFrames = 0;
+
+      const bathroomCenter = () => extension.boundaryX + extension.bathroomWidth / 2;
+      function updateBathroomVisibility() {
+        // Leave a margin beyond the rear corner of the view so the renderer
+        // can prepare the room before the camera exposes the doorway.
+        const reach = (camera.position.z - WALL_FRONT + 0.45) * camera.aspect *
+          Math.tan(camera.fov * Math.PI / 360) / camera.zoom;
+        const visible = camera.position.x + reach + 1.25 >= extension.boundaryX;
+        if (bathroom) bathroom.root.visible = visible;
+        if (doorway) doorway.visible = visible;
+      }
+      function placeCamera() {
+        // Portrait only needs more distance if orientation changed while a
+        // wider, desktop-size bathroom was occupied.
+        const fit = view.mobile ? Math.max(1, extension.bathroomWidth / 7.6) : 1;
+        const travel = THREE.MathUtils.clamp((roomCenterX - mainCenterX) / (bathroomCenter() - mainCenterX), 0, 1);
+        camera.position.set(roomCenterX + cameraPan, view.mobile ? 6.0 : 4.65,
+          mainCameraDistance * THREE.MathUtils.lerp(1, fit, travel));
+        camera.lookAt(roomCenterX + cameraPan * 0.14, view.cameraTargetY, 0);
+        camera.updateMatrixWorld();
+        updateBathroomVisibility();
+      }
+
       function resize() {
         const width = Math.max(1, sceneHost.clientWidth);
         const height = Math.max(1, sceneHost.clientHeight);
@@ -358,30 +526,31 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
         // reserving the larger portrait-tablet margin on narrow screens.
         const sceneHalfWidth = view.mobile ? (phone ? 3.85 : 4.4) : 6.9;
         const fitDistance = 1.8 + sceneHalfWidth * camera.zoom / (aspect * Math.tan(camera.fov * Math.PI / 360));
-        const distance = Math.max(view.mobile ? 19.2 : 17.2, fitDistance);
-        const centerX = view.mobile ? -1.45 : 0;
+        mainCameraDistance = Math.max(view.mobile ? 19.2 : 17.2, fitDistance);
+        mainCenterX = view.mobile ? -1.45 : 0;
         view.cameraTargetY = view.mobile ? (phone ? 3.8 : 4.6) : 2.8;
-        camera.position.set(centerX, view.mobile ? 6.0 : 4.65, distance);
-        camera.lookAt(centerX, view.cameraTargetY, 0);
+        if (!transitionTarget && brain?.room !== 'bathroom') {
+          extension = roomExtension(view.mobile, aspect);
+          roomCenterX = mainCenterX;
+        }
+        cameraPan = 0;
+        placeCamera();
         frameStore.getState().setDpr(Math.min(window.devicePixelRatio || 1, phone ? 1.15 : tablet ? 1.3 : 1.5));
         slowFrames = 0;
         rendererInstance.shadowMap.autoUpdate = width >= 1280;
         rendererInstance.shadowMap.needsUpdate = true;
-        keyLight.shadow.mapSize.setScalar(width < 1024 ? 1024 : 2048);
+        interior.shadow.needsUpdate = true;
         handlePointerLeave();
-        camera.updateMatrixWorld();
         camera.updateProjectionMatrix();
-        floor = new GuntherFloor(view.mobile, aspect);
+        floor = new GuntherFloor(view.mobile, aspect, -Infinity, extension);
         brain?.resize(floor);
         frameStore.getState().setSize(width, height);
-        if (layoutKey !== (view.mobile ? 'mobile' : 'desktop')) rebuild(view.mobile);
+        if (layoutKey !== `${view.mobile}/${extension.bathroomWidth}`) rebuild(view.mobile);
         else updateAnchors();
-        fitBackdrop(aspect);
-        const windowX = (view.mobile ? -4.3 : -5.35) * aspect;
-        const windowY = view.mobile ? 5.7 : 3.65;
-        windowLight.position.set(windowX - 3, windowY + 4.2, 6.4);
-        windowLight.target.position.set(windowX, windowY, -1.325);
-        windowLight.angle = view.mobile ? 0.33 : 0.46;
+        fitBackdrop(aspect, extension.boundaryX);
+        bathroom?.setBoundary(extension.boundaryX);
+        if (doorway) doorway.position.x = extension.boundaryX;
+        updateBathroomVisibility();
       }
 
       const raycaster = new THREE.Raycaster();
@@ -398,12 +567,18 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
       }
 
       function pick() {
+        if (transitionTarget) return null;
         raycaster.setFromCamera(pointer, camera);
         const hit = furniture ? raycaster.intersectObjects([world,furniture], true)[0] : raycaster.intersectObject(world,true)[0];
         let target: HoverTarget | null = null;
         let object: import('three').Object3D | null = hit?.object ?? null;
         while (object) {
           if (object === gunther?.root) return { id: null, lamp: false, pet: true, target: null };
+          if (brain?.room === 'bathroom') {
+            object = object.parent;
+            continue;
+          }
+          if (object === studioWindow?.root) return { id: null, lamp: false, window: true, target: null };
           if (object.userData.hoverTarget) target ??= shelfContents.get(object) ?? object;
           if (object === floorLamp?.lamp) return { id: null, lamp: true, target };
           if (object.userData.portfolioId) {
@@ -411,6 +586,7 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
           }
           object = object.parent;
         }
+        if (brain?.room === 'bathroom') return null;
         // Hit the interior opening in the spaces between books. A nearer
         // opaque mesh (such as the penguin) still occludes the compartment.
         if (raycaster.ray.intersectPlane(opening, openingPoint) &&
@@ -428,12 +604,13 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
         tint.select(hit?.target ?? null);
         hoverChange.current(hit?.id ?? null);
         setLampHovered(hit?.lamp ?? false);
+        setWindowHovered(hit?.window ?? false);
         rendererInstance.domElement.style.cursor = hit ? 'pointer' : 'default';
       }
 
       let needsPick = false;
       const followMouse = (event: PointerEvent) => {
-        if (reading) return;
+        if (reading || transitionTarget) return;
         const canPan = event.pointerType === 'mouse' && mouseAvailable.matches && !motionPreference.matches;
         const horizontal = 2 * event.clientX / sceneHost.clientWidth - 1;
         targetCameraX = canPan ? THREE.MathUtils.clamp(horizontal, -1, 1) * 0.68 : 0;
@@ -454,7 +631,7 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
         showHover(null);
       };
       const rememberBook = (event: PointerEvent) => {
-        if (reading) return;
+        if (reading || transitionTarget || brain?.room === 'bathroom') return;
         readPointer(event);
         raycaster.setFromCamera(pointer,camera);
         let object: import('three').Object3D | undefined = raycaster.intersectObject(world,true)[0]?.object;
@@ -462,12 +639,13 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
         pointedBook = object;
       };
       const handleClick = (event: MouseEvent) => {
-        if (reading) return;
-        if (event.target instanceof Element && event.target.closest('.scene-hotspot, .floor-lamp-hotspot, .gunther-button')) return;
+        if (reading || transitionTarget) return;
+        if (event.target instanceof Element && event.target.closest('.scene-hotspot, .floor-lamp-hotspot, .gunther-button, .room-navigation')) return;
         readPointer(event);
         const hit = pick();
         if (hit?.pet) brain?.pet();
         else if (hit?.lamp) cycleLighting.current();
+        else if (hit?.window) toggleWindow.current();
         else if (hit?.id) activate.current(hit.id);
       };
 
@@ -501,7 +679,10 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
         if (!gunther || !brain || !anchor || !button) return;
         const near = petHovered || petFocused.current;
         brain.tick(delta, daylightModes[lightingModeIndex].name === 'Night', reduced, near);
-        anchor.position.set(brain.position.x, FLOOR_TOP + brain.position.y, brain.position.z);
+        const liftFromRug = brain.position.x < extension.boundaryX
+          ? rugLift(brain.position.x, brain.position.z, view.mobile)
+          : bathMatLift(brain.position.x - extension.boundaryX, brain.position.z, extension.bathroomWidth, view.mobile);
+        anchor.position.set(brain.position.x, FLOOR_TOP + brain.position.y + liftFromRug, brain.position.z);
         if (button.dataset.action !== brain.action) button.dataset.action = brain.action;
         const posture = brain.action === 'perch' || brain.action === 'sleep' || brain.action === 'sit' ? 0.79 : 1;
         petCenter.copy(anchor.position);
@@ -516,7 +697,7 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
         const gazeY = clamp((pointer.y - petCenter.y) * view.height / (2 * height), -1, 1);
         const happy = gunther.update(delta, reduced, near, trackingHover ? gazeX : 0,
           trackingHover ? gazeY : 0, brain, trackingHover);
-        petShadow.position.set(anchor.position.x, FLOOR_TOP + 0.001, anchor.position.z + 0.12);
+        petShadow.position.set(anchor.position.x, PET_SHADOW_Y, anchor.position.z + 0.12);
         petShadow.rotation.z = -brain.yaw;
         // A walking pet can enter or leave a stationary cursor. Only repeat
         // the mesh pick close to his projected silhouette.
@@ -542,8 +723,57 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
         if (transform !== lastPetTransform) button.style.transform = lastPetTransform = transform;
         if (offset !== lastLabelOffset) button.style.setProperty('--pet-label-offset', lastLabelOffset = offset);
       }
+
+      function updateRoomCamera(delta: number, reduced: boolean) {
+        if (reading) return;
+        if (reduced || !mouseAvailable.matches) targetCameraX = 0;
+        const bathCenterX = bathroomCenter();
+        let center = brain?.room === 'bathroom' ? bathCenterX : mainCenterX;
+
+        if (transitionTarget && brain) {
+          const goingRight = transitionTarget === 'bathroom';
+          const arrival = goingRight ? bathCenterX : mainCenterX;
+          center = arrival;
+          if (brain.targetRoom) {
+            const goal = goingRight ? floor.bathroomHome : floor.home;
+            const remaining = goal ? Math.hypot(brain.position.x - goal.x, brain.position.z - goal.z) : Infinity;
+            const lead = goingRight ? 0.82 : -0.82;
+            const target = THREE.MathUtils.clamp(brain.position.x + lead, mainCenterX, bathCenterX);
+            center = THREE.MathUtils.lerp(arrival, target, THREE.MathUtils.smoothstep(remaining, 0.32, 2.55));
+          }
+        }
+
+        const damp = (from: number, to: number, rate: number, epsilon: number) => {
+          const next = THREE.MathUtils.damp(from, to, rate, delta);
+          return Math.abs(next - to) < epsilon ? to : next;
+        };
+        const nextCenter = damp(roomCenterX, center, 4.1, 0.014);
+        const nextPan = reduced ? 0 : damp(cameraPan, transitionTarget ? 0 : targetCameraX, 5, 0.0005);
+        if (nextCenter !== roomCenterX || nextPan !== cameraPan) {
+          cameraPan = nextPan;
+          roomCenterX = nextCenter;
+          placeCamera();
+          updateMovingAnchors();
+          needsPick = true;
+        }
+        if (transitionTarget && brain?.room === transitionTarget && !brain.targetRoom && roomCenterX === center) {
+          const arrived = transitionTarget;
+          transitionTarget = null;
+          previewAway = arrived === 'bathroom';
+          preview.sync();
+          setCurrentRoom(arrived);
+          setRoomTraveling(false);
+          updateAnchors();
+        }
+      }
+
       const render = (delta: number) => {
         if (disposed) return;
+        interiorShadowElapsed += delta;
+        if (interiorShadowElapsed >= 1 / 8) {
+          interior.shadow.needsUpdate = true;
+          interiorShadowElapsed = 0;
+        }
         if (view.width < 1280) {
           shadowElapsed += delta;
           if (shadowElapsed >= 1 / 12) {
@@ -558,16 +788,21 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
         }
         const now = performance.now();
         const reduceMotion = motionPreference.matches;
-        if (reduceMotion || !mouseAvailable.matches) targetCameraX = 0;
-        const centerX = view.mobile ? -1.45 : 0;
-        if (!reading && camera.position.x !== centerX + targetCameraX) {
-          const dampedX = THREE.MathUtils.damp(camera.position.x, centerX + targetCameraX, 5, delta);
-          camera.position.x = reduceMotion || Math.abs(centerX + targetCameraX - dampedX) < 0.0005 ? centerX + targetCameraX : dampedX;
-          camera.lookAt(centerX + (camera.position.x - centerX) * 0.14, view.cameraTargetY, 0);
-          camera.updateMatrixWorld();
-          updateMovingAnchors();
-          needsPick = true;
+        const elapsed = (now - startedAt) / 1000;
+        const progress = reduceMotion ? 1 : THREE.MathUtils.smoothstep(now - windowStartedAt, 0, 850);
+        const nextWindowAngle = THREE.MathUtils.lerp(windowFrom, windowGoal ? 1 : 0, progress);
+        if (nextWindowAngle !== windowAngle) {
+          windowAngle = nextWindowAngle;
+          rendererInstance.shadowMap.needsUpdate = true;
+          interior.shadow.needsUpdate = true;
         }
+        studioWindow?.setPose(windowAngle, elapsed, reduceMotion);
+        studioWindow?.setDaylight(outsideTint, daylight.outside);
+        // Glass transmits most daylight. The changing sash geometry supplies
+        // the moving shadow; this small gain accounts for glazing removed.
+        sunlight.intensity = daylight.power * (0.83 + 0.17 * windowAngle);
+        skyBounce.intensity = daylight.bounce * (0.91 + 0.09 * windowAngle);
+        updateRoomCamera(delta, reduceMotion);
         if (!reading && needsPick && trackingHover) showHover(pick());
         needsPick = false;
         tint.update(delta, reduceMotion);
@@ -578,7 +813,6 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
           speaker.rotation.z = musicStatus.current.playing && !reduceMotion ? Math.sin(now * 0.012) * 0.008 : 0;
         }
         if (!reduceMotion) {
-          const elapsed = (now - startedAt) / 1000;
           plants.forEach((plant, index) => { plant.rotation.z = Math.sin(elapsed * 0.42 + index) * 0.012; });
         }
       };
@@ -586,7 +820,6 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
       resize();
 
       const loader = new GLTFLoader();
-      const basePath = (process.env.NEXT_PUBLIC_BASE_PATH ?? '').replace(/\/$/, '');
       let furnitureSettled = false;
       function registerPetChair(spawn: boolean) {
         const chair = furniture?.getObjectByName('Seat');
@@ -733,15 +966,25 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
         animation?.kill();
         lightingTransition?.kill();
         cycleLighting.current = () => {};
+        toggleWindow.current = () => {};
+        requestRoom.current = () => {};
         refreshTheme.current = undefined;
-        windowLight.map?.dispose();
-        windowLight.dispose();
-        keyLight.dispose();
+        syncPreview.current = undefined;
+        preview.dispose();
+        sunlight.dispose();
+        skyBounce.dispose();
+        interior.dispose();
+        studioWindow?.dispose();
+        bathroom?.dispose();
+        neighborhood.dispose();
         occlusion.cubby.dispose();
         occlusion.plinth.dispose();
         tint.clear();
         disposeGroup(world, materials);
         woodGrain.dispose();
+        disposeWalnut();
+        disposeRug();
+        disposePlaster();
         if (plantAssetRoot) disposeImportedAsset(plantAssetRoot);
         greetPet.current = () => {};
         if (gunther) disposeImportedAsset(gunther.root);
@@ -771,8 +1014,11 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
     };
   }, [bookControls, bookPage, onBookPhase]);
 
+  const nextRoom = currentRoom === 'main' ? 'bathroom' : 'main';
+  const roomName = nextRoom === 'bathroom' ? 'Bathroom' : 'Main room';
   return (
-    <div className="room-three" ref={host} aria-label="Interactive 3D office scene">
+    <div className="room-three" ref={host} aria-label="Interactive 3D office and bathroom"
+      data-room={currentRoom} data-traveling={roomTraveling}>
       {sceneUnavailable && <p className="scene-fallback" role="status">Use the Menu to explore the office.</p>}
       <div className={`scene-hotspots${showHints ? ' has-hints' : ''}`} role="group" aria-label="Interactive objects in the office">
         <button
@@ -780,6 +1026,7 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
           className="gunther-button"
           type="button"
           hidden={!petReady}
+          disabled={roomTraveling}
           data-happy={petHappy}
           aria-label="Pet Gunther the penguin"
           onFocus={event => { petFocused.current = event.currentTarget.matches(':focus-visible'); }}
@@ -790,6 +1037,21 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
           <span className="gunther-name" aria-hidden="true">GUNTHER</span>
         </button>
         <span className="sr-only" role="status">{petHappy ? 'Gunther is happy!' : ''}</span>
+        <button
+          className="room-navigation"
+          type="button"
+          hidden={!petReady}
+          disabled={roomTraveling}
+          data-destination={nextRoom}
+          aria-label={`Go to the ${roomName.toLowerCase()}`}
+          onClick={() => requestRoom.current(nextRoom)}
+        >
+          <span className="room-navigation__arrow" aria-hidden="true">{nextRoom === 'bathroom' ? '→' : '←'}</span>
+          <span className="room-navigation__label" aria-hidden="true">{roomName}</span>
+        </button>
+        <span className="sr-only" role="status">
+          {roomTraveling ? `Walking to the ${roomName.toLowerCase()}.` : currentRoom === 'main' ? 'Main room.' : 'Bathroom.'}
+        </span>
         {sceneObjects.map(({ id, label, objectName }, index) => (
           <button
             key={id}
@@ -814,6 +1076,18 @@ export default function RoomThree({ bookControls, bookPage, onBookPhase, theme, 
           aria-label="Open music player" onClick={onSpeakerClick}>
           <span className="floor-lamp-hotspot__ring" aria-hidden="true" />
           <span className="floor-lamp-tooltip">SPEAKER ? MUSIC</span>
+        </button>
+        <button
+          ref={windowButton}
+          className={`floor-lamp-hotspot window-hotspot${windowHovered ? ' is-hovered' : ''}`}
+          type="button"
+          hidden
+          aria-label="Studio window"
+          aria-pressed={windowOpen}
+          onClick={() => toggleWindow.current()}
+        >
+          <span className="floor-lamp-hotspot__ring" aria-hidden="true" />
+          <span className="floor-lamp-tooltip" aria-hidden="true">{windowOpen ? 'Close window' : 'Open window'}</span>
         </button>
         <button
           className={`floor-lamp-hotspot${lampHovered ? ' is-hovered' : ''}`}
@@ -845,7 +1119,7 @@ function createMaterials(THREE: typeof import('three')): Materials {
     cream: '#f0e8dc', dark: '#262524', penguinNavy: '#172344', gold: '#b89a59', pot: '#b68062',
     leaf: '#567d32', leafLight: '#85a741', leafDark: '#385725', phone: '#df8d82',
     beak: '#f1c13d',
-    glow: '#f5ddb1',
+    glow: '#f5ddb1', vintageRug: '#ffffff', pinturaWalnut: '#926241', pinturaScreen: '#ffffff',
   };
   const materials: Materials = new Map();
   Object.entries(palette).forEach(([name, color]) => {
@@ -873,19 +1147,6 @@ function box(
   mesh.position.set(...position);
   mesh.castShadow = castShadow;
   mesh.receiveShadow = receiveShadow;
-  parent.add(mesh);
-  return mesh;
-}
-
-function cylinder(
-  THREE: typeof import('three'), parent: import('three').Object3D,
-  position: [number, number, number], radiusTop: number, radiusBottom: number, height: number,
-  surface: import('three').Material, radialSegments = 12,
-) {
-  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radiusTop, radiusBottom, height, radialSegments), surface);
-  mesh.position.set(...position);
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
   parent.add(mesh);
   return mesh;
 }
@@ -929,47 +1190,31 @@ function addObjectGroup(
   return group;
 }
 
-function makeCanvasTexture(THREE: typeof import('three'), kind: 'cork' | 'art' | 'chess') {
+function makeCorkTexture(THREE: typeof import('three')) {
   const canvas = document.createElement('canvas');
-  canvas.width = kind === 'chess' ? 512 : 768;
-  canvas.height = kind === 'chess' ? 512 : 512;
+  canvas.width = 768;
+  canvas.height = 512;
   const context = canvas.getContext('2d')!;
 
-  if (kind === 'cork') {
-    context.fillStyle = '#ad7b4e'; context.fillRect(0, 0, 768, 512);
-    for (let index = 0; index < 650; index += 1) {
-      const shade = index % 2 ? '#d1a46c' : '#764f34';
-      context.fillStyle = shade; context.globalAlpha = 0.16;
-      context.fillRect(Math.random() * 768, Math.random() * 512, 2 + Math.random() * 5, 2 + Math.random() * 3);
-    }
-    context.globalAlpha = 1;
-    context.fillStyle = '#3c3024'; context.font = 'bold 24px Arial'; context.fillText('FIND THE THREAD', 32, 45);
-    const colors = ['#eadcc2', '#d7d4b7', '#e4d1b2', '#e9dfca', '#d5d0ba', '#eddfc5'];
-    colors.forEach((color, index) => {
-      const x = 30 + (index % 3) * 236; const y = 70 + Math.floor(index / 3) * 194;
-      context.fillStyle = '#543b28'; context.fillRect(x + 5, y + 8, 210, 145);
-      context.fillStyle = color; context.fillRect(x, y, 210, 145);
-      context.fillStyle = ['#c55f4e', '#5e7b80', '#d69d43'][index % 3];
-      context.beginPath(); context.arc(x + 106, y + 12, 7, 0, Math.PI * 2); context.fill();
-      context.fillStyle = '#514535'; context.fillRect(x + 18, y + 44, 150, 5);
-      context.fillStyle = '#897960'; context.fillRect(x + 18, y + 65, 166, 4);
-      context.fillRect(x + 18, y + 82, 124, 4); context.fillRect(x + 18, y + 104, 155, 4);
-    });
-  } else if (kind === 'chess') {
-    context.fillStyle = '#d9bd85'; context.fillRect(0, 0, 512, 512);
-    for (let row = 0; row < 8; row += 1) for (let column = 0; column < 8; column += 1) {
-      if ((row + column) % 2 === 0) { context.fillStyle = '#453326'; context.fillRect(column * 64, row * 64, 64, 64); }
-    }
-    context.strokeStyle = '#e9d7aa'; context.lineWidth = 10; context.strokeRect(5, 5, 502, 502);
-  } else {
-    context.fillStyle = '#d9cfb8'; context.fillRect(0, 0, 768, 512);
-    context.fillStyle = '#c3b097'; context.fillRect(26, 26, 716, 460);
-    const gradient = context.createLinearGradient(30, 50, 700, 430);
-    gradient.addColorStop(0, '#31505b'); gradient.addColorStop(0.53, '#c5815b'); gradient.addColorStop(1, '#eee0bd');
-    context.fillStyle = gradient; context.fillRect(48, 48, 672, 416);
-    context.fillStyle = '#1f3032'; context.beginPath(); context.moveTo(48, 362); context.lineTo(245, 170); context.lineTo(360, 330); context.lineTo(482, 135); context.lineTo(720, 372); context.lineTo(720, 464); context.lineTo(48, 464); context.fill();
-    context.fillStyle = '#e4ca91'; context.beginPath(); context.arc(542, 137, 44, 0, Math.PI * 2); context.fill();
+  context.fillStyle = '#ad7b4e'; context.fillRect(0, 0, 768, 512);
+  for (let index = 0; index < 650; index += 1) {
+    const shade = index % 2 ? '#d1a46c' : '#764f34';
+    context.fillStyle = shade; context.globalAlpha = 0.16;
+    context.fillRect(Math.random() * 768, Math.random() * 512, 2 + Math.random() * 5, 2 + Math.random() * 3);
   }
+  context.globalAlpha = 1;
+  context.fillStyle = '#3c3024'; context.font = 'bold 24px Arial'; context.fillText('FIND THE THREAD', 32, 45);
+  const colors = ['#eadcc2', '#d7d4b7', '#e4d1b2', '#e9dfca', '#d5d0ba', '#eddfc5'];
+  colors.forEach((color, index) => {
+    const x = 30 + (index % 3) * 236; const y = 70 + Math.floor(index / 3) * 194;
+    context.fillStyle = '#543b28'; context.fillRect(x + 5, y + 8, 210, 145);
+    context.fillStyle = color; context.fillRect(x, y, 210, 145);
+    context.fillStyle = ['#c55f4e', '#5e7b80', '#d69d43'][index % 3];
+    context.beginPath(); context.arc(x + 106, y + 12, 7, 0, Math.PI * 2); context.fill();
+    context.fillStyle = '#514535'; context.fillRect(x + 18, y + 44, 150, 5);
+    context.fillStyle = '#897960'; context.fillRect(x + 18, y + 65, 166, 4);
+    context.fillRect(x + 18, y + 82, 124, 4); context.fillRect(x + 18, y + 104, 155, 4);
+  });
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -979,6 +1224,96 @@ function makeCanvasTexture(THREE: typeof import('three'), kind: 'cork' | 'art' |
 
 function textureMaterial(THREE: typeof import('three'), texture: import('three').Texture) {
   return new THREE.MeshStandardMaterial({ map: texture, roughness: 0.96, side: THREE.DoubleSide });
+}
+
+function createPinturaPreview(
+  THREE: typeof import('three'), surface: import('three').MeshStandardMaterial,
+  motion: MediaQueryList, isPaused: () => boolean,
+) {
+  const poster = new THREE.TextureLoader().load(mediaPath('pintura-preview.webp'));
+  poster.colorSpace = THREE.SRGBColorSpace;
+  poster.anisotropy = 4;
+  surface.map = surface.emissiveMap = poster;
+  surface.emissive.set('#ffffff');
+  surface.emissiveIntensity = 0.55;
+
+  const video = document.createElement('video');
+  video.defaultMuted = video.muted = true;
+  video.loop = video.playsInline = true;
+  video.preload = 'none';
+  const playback = new THREE.VideoTexture(video);
+  playback.colorSpace = THREE.SRGBColorSpace;
+  let disposed = false;
+
+  function setMap(map: import('three').Texture) {
+    if (surface.map === map) return;
+    surface.map = surface.emissiveMap = map;
+    surface.needsUpdate = true;
+  }
+  const showPoster = () => setMap(poster);
+  const showVideo = () => {
+    if (!motion.matches) setMap(playback);
+  };
+  const sync = () => {
+    if (motion.matches || document.hidden || isPaused()) {
+      video.pause();
+      if (motion.matches) showPoster();
+      return;
+    }
+    if (!video.hasAttribute('src')) video.src = mediaPath('pintura-preview.mp4');
+    void video.play().catch(() => {
+      if (!disposed && video.paused) showPoster();
+    });
+  };
+  video.addEventListener('playing', showVideo);
+  video.addEventListener('error', showPoster);
+  motion.addEventListener('change', sync);
+  document.addEventListener('visibilitychange', sync);
+  sync();
+
+  return {
+    sync,
+    dispose() {
+      disposed = true;
+      motion.removeEventListener('change', sync);
+      document.removeEventListener('visibilitychange', sync);
+      video.removeEventListener('playing', showVideo);
+      video.removeEventListener('error', showPoster);
+      playback.dispose();
+      poster.dispose();
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    },
+  };
+}
+
+function addFramedPrint(
+  THREE: typeof import('three'), parent: import('three').Group, z: number,
+  width: number, height: number, filename: string,
+) {
+  const canvas = document.createElement('canvas');
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  const print = plane(THREE, parent, [0, 0, z], [width, height], textureMaterial(THREE, texture));
+  print.visible = false;
+  print.castShadow = false;
+
+  new THREE.ImageLoader().load(mediaPath(filename), (image) => {
+    const aspect = image.naturalWidth / image.naturalHeight;
+    const openingAspect = width / height;
+    // The room prints occupy a small part of the view. Keep the existing
+    // full-resolution files for the gallery and upload a smaller room texture.
+    const scale = Math.min(1, 512 / Math.max(image.naturalWidth, image.naturalHeight));
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
+    texture.needsUpdate = true;
+    print.scale.set(Math.min(1, aspect / openingAspect), Math.min(1, openingAspect / aspect), 1);
+    print.visible = true;
+  });
+  return print;
 }
 
 function createFittedAssetRoot(
@@ -1015,47 +1350,84 @@ function markImportedModel(model: import('three').Object3D) {
 
 function fitOnShelf(
   THREE: typeof import('three'), object: import('three').Object3D,
-  shelf: ShelfCompartment, x: number, left = shelf.left,
+  shelf: ShelfCompartment, x: number, front = SHELF_FRONT - 0.045,
 ) {
   object.position.set(0, 0, 0);
   object.scale.setScalar(1);
   const bounds = new THREE.Box3().setFromObject(object, true);
   const size = bounds.getSize(new THREE.Vector3());
   const center = bounds.getCenter(new THREE.Vector3());
-  const scale = Math.min((shelf.right - left - 0.035) / size.x,
+  const scale = Math.min((shelf.right - shelf.left - 0.035) / size.x,
     (shelf.top - shelf.surface - 0.045) / size.y, (SHELF_FRONT - SHELF_BACK - 0.1) / size.z);
   const halfWidth = size.x * scale / 2 + 0.0175;
-  const centerX = THREE.MathUtils.clamp(x, left + halfWidth, shelf.right - halfWidth);
+  const centerX = THREE.MathUtils.clamp(x, shelf.left + halfWidth, shelf.right - halfWidth);
   object.scale.setScalar(scale);
   object.position.set(centerX - center.x * scale, shelf.surface - bounds.min.y * scale,
-    SHELF_FRONT - 0.045 - bounds.max.z * scale);
+    front - bounds.max.z * scale);
 }
 
-function addRoom(THREE: typeof import('three'), world: import('three').Group, mobile: boolean, materials: Materials) {
+function addRoom(
+  THREE: typeof import('three'), world: import('three').Group, mobile: boolean, materials: Materials,
+  aperture: typeof desktopWindow,
+) {
   const wallWidth = mobile ? 18 : 40;
   const floorWidth = mobile ? 14 : 24;
   const roomHeight = mobile ? 26 : 16;
   const floorDepth = mobile ? 26 : 11;
   const floorZ = floorDepth / 2 - 2;
-  const wall = box(THREE, world, [0, roomHeight / 2, -1.55], [wallWidth, roomHeight, 0.45], material(materials, 'wall'), false, true);
-  const baseboard = box(THREE, world, [0, 0.23, -1.07], [wallWidth, 0.42, 0.38], material(materials, 'baseboard'));
+  const left = aperture.x - aperture.width / 2, right = aperture.x + aperture.width / 2;
+  const bottom = aperture.y - aperture.height / 2, top = aperture.y + aperture.height / 2;
+  const shape = new THREE.Shape();
+  shape.moveTo(-wallWidth / 2, 0);
+  shape.lineTo(wallWidth / 2, 0);
+  shape.lineTo(wallWidth / 2, roomHeight);
+  shape.lineTo(-wallWidth / 2, roomHeight);
+  shape.closePath();
+  const cut = new THREE.Path();
+  cut.moveTo(left, bottom);
+  cut.lineTo(left, top);
+  cut.lineTo(right, top);
+  cut.lineTo(right, bottom);
+  cut.closePath();
+  shape.holes.push(cut);
+  const geometry = new THREE.ExtrudeGeometry(shape, { depth: WALL_DEPTH, bevelEnabled: false });
+  const wall = new THREE.Mesh(geometry, material(materials, 'wall'));
+  wall.position.z = WALL_FRONT - WALL_DEPTH;
+  wall.castShadow = wall.receiveShadow = true;
+  world.add(wall);
+  const vertices = geometry.attributes.position;
+  const sideVertices: Array<{ index: number; side: number }> = [];
+  for (let index = 0; index < vertices.count; index++) {
+    const x = vertices.getX(index);
+    if (Math.abs(x) === wallWidth / 2) sideVertices.push({ index, side: Math.sign(x) });
+  }
+  const trim = material(materials, 'baseboard');
+  const baseboard = [
+    box(THREE, world, [0, FLOOR_TOP + 0.143, WALL_FRONT + 0.048], [wallWidth, 0.286, 0.108], trim),
+    box(THREE, world, [0, FLOOR_TOP + 0.302, WALL_FRONT + 0.052], [wallWidth, 0.037, 0.129], trim),
+    box(THREE, world, [0, FLOOR_TOP + 0.023, WALL_FRONT + 0.096], [wallWidth, 0.046, 0.064], trim),
+  ];
   const floor = box(THREE, world, [0, FLOOR_TOP - 0.12, floorZ], [floorWidth, 0.24, floorDepth], material(materials, 'floor'));
 
-  const floorRuns = [floor];
-  for (let row = 0; row < Math.floor(floorDepth / 0.82); row += 1) {
-    const z = -1.7 + row * 0.82;
-    floorRuns.push(box(THREE, world, [0, -0.012, z], [floorWidth - 0.12, 0.016, 0.018], material(materials, 'floorLine'), false, true));
-  }
-  const seamCount = mobile ? 8 : 24;
-  for (let seam = 1; seam < seamCount; seam += 1) {
-    const x = -floorWidth / 2 + (floorWidth / seamCount) * seam;
-    box(THREE, world, [x, -0.011, floorZ], [0.014, 0.015, floorDepth - 0.2], material(materials, 'floorLine'), false, true);
-  }
-  return (aspect: number) => {
+  addVintageRug(THREE, world, mobile, FLOOR_TOP, material(materials, 'vintageRug'));
+  return (aspect: number, boundaryX: number) => {
     // Cover the back of the view plus a margin for the camera's lateral travel.
     const span = 14 * aspect + 3;
-    wall.scale.x = baseboard.scale.x = Math.max(1, span / wallWidth);
-    floorRuns.forEach(mesh => { mesh.scale.x = Math.max(1, span / floorWidth); });
+    const halfWidth = Math.max(wallWidth, span) / 2;
+    // The existing aperture stays fixed, and the right edge meets the
+    // bathroom's tiled back wall at the divider.
+    sideVertices.forEach(({ index, side }) => vertices.setX(index, side > 0 ? boundaryX : -halfWidth));
+    vertices.needsUpdate = true;
+    geometry.computeBoundingSphere();
+    mapPlaster(wall, WALL_FRONT);
+    baseboard.forEach(board => {
+      board.scale.x = (halfWidth + boundaryX) / wallWidth;
+      board.position.x = (boundaryX - halfWidth) / 2;
+    });
+    const leftFloorWidth = Math.max(floorWidth, span) / 2;
+    floor.scale.x = (leftFloorWidth + boundaryX) / floorWidth;
+    floor.position.x = (boundaryX - leftFloorWidth) / 2;
+    mapWalnutFloor(floor);
     mapFloorOcclusion(floor, mobile ? 0.18 : 3.1, mobile ? 3.8 : 6.1);
   };
 }
@@ -1084,16 +1456,12 @@ function addObjects(
   const shelves = addYellowBookcase(THREE, world, mobile, materials);
 
   const painting = addObjectGroup(THREE, world, 'pintura', [0, 0, 0]);
-  const chessboard = new THREE.Group();
-  painting.add(chessboard);
-  addChessboard(THREE, chessboard, materials);
+  addStandingPictureFrame(THREE, painting, materials);
 
   const skills = new THREE.Group();
   skills.name = 'books';
-  // The book geometry uses an origin independent of the navigation hotspots.
-  skills.position.set(mobile ? 0.5 : 4.0, mobile ? 1.83 : 2.28, 0.38);
   world.add(skills);
-  addBooks(THREE, skills, materials, mobile);
+  addBooks(THREE, skills, materials, mobile, shelves);
 
   const contact = addObjectGroup(THREE, world, 'contact', [0, 0, 0]);
   assetAnchors.telephone = contact;
@@ -1122,11 +1490,13 @@ function addObjects(
     const shelf = compartmentAt(center.x, center.y);
     register(row, shelf?.action ?? 'skills', shelf);
   });
-  const [chessX, chessY] = scenePoint('pintura', mobile);
-  const chessShelf = compartmentAt(chessX, chessY)!;
-  // The mobile cubby shares its left side with books.
-  fitOnShelf(THREE, chessboard, chessShelf, chessX, mobile ? 0.59 : chessShelf.left);
-  register(painting, 'pintura', chessShelf);
+  const [frameX, frameY] = scenePoint('pintura', mobile);
+  const frameShelf = compartmentAt(frameX, frameY)!;
+  // Set the feet just behind the shelf's brass edge.
+  const sideMargin = mobile ? 0.025 : 0.055;
+  const frameSpace = { ...frameShelf, left: frameShelf.left + sideMargin, right: frameShelf.right - sideMargin };
+  fitOnShelf(THREE, painting, frameSpace, frameX, 0.21);
+  register(painting, 'pintura', frameShelf);
   const [phoneX, phoneY] = scenePoint('contact', mobile);
   register(contact, 'contact', compartmentAt(phoneX, phoneY));
   return shelves;
@@ -1165,7 +1535,7 @@ function addPoster(THREE: typeof import('three'), group: import('three').Group) 
 
 function addCorkboard(THREE: typeof import('three'), group: import('three').Group, materials: Materials) {
   box(THREE, group, [0, 0, -0.12], [2.46, 1.4, 0.17], material(materials, 'corkFrame'));
-  plane(THREE, group, [0, 0, -0.02], [2.31, 1.25], textureMaterial(THREE, makeCanvasTexture(THREE, 'cork')));
+  plane(THREE, group, [0, 0, -0.02], [2.31, 1.25], textureMaterial(THREE, makeCorkTexture(THREE)));
   box(THREE, group, [0, 0.71, -0.02], [2.6, 0.06, 0.22], material(materials, 'decorTrim'));
   for (let index = 0; index < 3; index += 1) {
     sphere(THREE, group, [-0.88 + index * 0.88, 0.48, 0.13], [0.045, 0.045, 0.04], material(materials, index === 1 ? 'red' : 'gold'), 10);
@@ -1200,21 +1570,21 @@ function addTopShelf(
   wallArt.name = 'artwork-frames';
   wallArt.position.z = (wallFrontZ - group.position.z) / depthScale - 0.01;
   group.add(wallArt);
-  addPictureFrame(THREE, wallArt, [1.18, TOP_SHELF_ART_BOTTOM_Y + 1.03 / 2, 0.12], 0.76, 1.03, materials, '#c9a46b', 'art');
-  addPictureFrame(THREE, wallArt, [2.05, TOP_SHELF_ART_BOTTOM_Y + 0.88 / 2, 0.12], 0.62, 0.88, materials, '#e0c99c', 'art');
+  addPictureFrame(THREE, wallArt, [1.18, TOP_SHELF_ART_BOTTOM_Y + 1.03 / 2, 0.12], 0.76, 1.03, materials, '#c9a46b', 'adams.webp');
+  addPictureFrame(THREE, wallArt, [2.05, TOP_SHELF_ART_BOTTOM_Y + 0.88 / 2, 0.12], 0.62, 0.88, materials, '#e0c99c', 'girl.webp');
   const contents = [plant, ...wallArt.children];
   for (const part of [shelfMount, ...contents]) shelfContents.set(part, contents);
 }
 
 function addPictureFrame(
   THREE: typeof import('three'), parent: import('three').Object3D, position: [number, number, number],
-  width: number, height: number, materials: Materials, frameColor: string, kind: 'art',
+  width: number, height: number, materials: Materials, frameColor: string, filename: string,
 ) {
   const frame = new THREE.Group(); frame.userData.hoverTarget = true; frame.position.set(...position); parent.add(frame);
   const frameMaterial = new THREE.MeshStandardMaterial({ color: frameColor, roughness: 0.68 });
   box(THREE, frame, [0, 0, -0.05], [width, height, 0.12], frameMaterial);
   box(THREE, frame, [0, 0, 0.018], [width - 0.12, height - 0.12, 0.035], material(materials, 'paper'));
-  plane(THREE, frame, [0, 0, 0.04], [width - 0.2, height - 0.2], textureMaterial(THREE, makeCanvasTexture(THREE, kind)));
+  addFramedPrint(THREE, frame, 0.04, width - 0.16, height - 0.16, filename);
 }
 
 function addYellowBookcase(THREE: typeof import('three'), world: import('three').Group, mobile: boolean, materials: Materials) {
@@ -1266,75 +1636,83 @@ function addYellowBookcase(THREE: typeof import('three'), world: import('three')
   return shelves;
 }
 
-function addChessboard(THREE: typeof import('three'), group: import('three').Group, materials: Materials) {
-  box(THREE, group, [0, 0, -0.08], [1.0, 0.12, 0.86], material(materials, 'decorTrim'));
-  const tilt = -0.14;
-  const board = plane(THREE, group, [0, 0.06 + 0.39 * Math.cos(tilt), -0.30],
-    [0.78, 0.78], textureMaterial(THREE, makeCanvasTexture(THREE, 'chess')));
-  board.rotation.x = tilt;
-  const ivory = material(materials, 'paper');
-  const dark = material(materials, 'dark');
-  for (let index = 0; index < 4; index += 1) {
-    const x = -0.28 + (index % 2) * 0.19;
-    const z = -0.01 + Math.floor(index / 2) * 0.18;
-    cylinder(THREE, group, [x, 0.145, z], 0.055, 0.08, 0.17, index % 2 ? dark : ivory, 8);
-    const crown = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.14, 8), index % 2 ? dark : ivory);
-    crown.position.set(x, 0.30, z); crown.castShadow = true; group.add(crown);
+function addStandingPictureFrame(THREE: typeof import('three'), group: import('three').Group, materials: Materials) {
+  const width = 1.04, height = 0.71, rail = 0.062;
+  const walnut = material(materials, 'pinturaWalnut');
+  const frame = new THREE.Group();
+  frame.position.y = height / 2;
+  frame.rotation.x = -0.16;
+  group.add(frame);
+
+  box(THREE, frame, [0, 0, -0.027], [width - 0.026, height - 0.026, 0.045], walnut);
+  for (const side of [-1, 1]) {
+    box(THREE, frame, [side * (width - rail) / 2, 0, 0.014], [rail, height, 0.086], walnut);
+    box(THREE, frame, [0, side * (height - rail) / 2, 0.014], [width - 2 * rail, rail, 0.086], walnut);
   }
+  box(THREE, frame, [0, 0, 0.006], [width - 2 * rail, height - 2 * rail, 0.02], material(materials, 'paper'));
+  const screenWidth = width - 0.17;
+  const screen = plane(THREE, frame, [0, 0, 0.019], [screenWidth, screenWidth * 9 / 16], material(materials, 'pinturaScreen'));
+  screen.name = 'pintura-print';
+  screen.castShadow = false;
+  screen.userData.skipHoverTint = true;
+
+  frame.updateMatrix();
+  const hinge = new THREE.Vector3(0, height * 0.21, -0.036).applyMatrix4(frame.matrix);
+  const foot = new THREE.Vector3(0, 0.012, -0.32);
+  const stand = box(THREE, group, hinge.clone().lerp(foot, 0.5).toArray(),
+    [0.27, hinge.distanceTo(foot), 0.044], walnut);
+  stand.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), hinge.sub(foot).normalize());
 }
 
-function addBooks(THREE: typeof import('three'), group: import('three').Group, materials: Materials, mobile: boolean) {
-  if (mobile) {
-    addBookRow(THREE, group, materials, -1.97, -1.58, ['wine', 'wine', 'red', 'red', 'paper2']);
-    addBookRow(THREE, group, materials, -1.9, -0.415, ['red', 'paper2', 'wine', 'red']);
-    addBookRow(THREE, group, materials, -1.9, 0.768, ['paper', 'paper2', 'cream', 'paper']);
-    addBookRow(THREE, group, materials, -1.08, -1.58, ['green', 'green', 'teal', 'green']);
-    addBookRow(THREE, group, materials, -1.08, -0.273, ['paper2', 'wine', 'wine', 'paper2']);
-    addBookRow(THREE, group, materials, -0.48, -1.58, ['paper2', 'paper2', 'wine', 'wine', 'red']);
-    addBookRow(THREE, group, materials, -0.48, -0.46, ['teal', 'blue', 'teal', 'green', 'paper2']);
-    addBookRow(THREE, group, materials, -0.48, 0.678, ['paper2', 'paper2', 'wine', 'wine', 'paper2']);
-    addBookRow(THREE, group, materials, -0.48, 1.815, ['wine', 'red', 'wine', 'paper2']);
-    addBookRow(THREE, group, materials, 0.45, -1.58, ['red', 'red', 'paper2', 'paper2', 'wine']);
-    addBookRow(THREE, group, materials, 0.45, -0.332, ['wine', 'paper2', 'red', 'paper2']);
-  } else {
-    addBookRow(THREE, group, materials, -3.36, -2.03, ['wine', 'wine', 'red', 'red', 'paper2', 'paper2']);
-    addBookRow(THREE, group, materials, -3.36, -0.973, ['paper2', 'wine', 'wine', 'red', 'paper2', 'wine']);
-    addBookRow(THREE, group, materials, -3.18, 0.102, ['red', 'paper2', 'wine', 'red', 'paper2']);
-    addBookRow(THREE, group, materials, -3.18, 1.178, ['paper', 'paper2', 'cream', 'paper', 'paper2']);
-    addBookRow(THREE, group, materials, -1.91, -2.03, ['green', 'green', 'teal', 'teal', 'green']);
-    addBookRow(THREE, group, materials, -1.91, -0.955, ['paper2', 'paper2', 'wine', 'red', 'paper2']);
-    addBookRow(THREE, group, materials, -1.91, 0.138, ['wine', 'red', 'wine', 'paper2', 'wine']);
-    addBookRow(THREE, group, materials, -0.68, -2.03, ['paper2', 'paper2', 'wine', 'wine', 'red', 'paper2']);
-    addBookRow(THREE, group, materials, -0.68, -0.844, ['teal', 'blue', 'teal', 'green', 'paper2', 'teal']);
-    addBookRow(THREE, group, materials, -0.68, 0.361, ['paper2', 'paper2', 'paper2', 'wine', 'wine', 'paper2']);
-    addBookRow(THREE, group, materials, -0.68, 1.565, ['wine', 'wine', 'red', 'wine', 'paper2', 'paper2']);
-    addBookRow(THREE, group, materials, 0.68, -2.03, ['red', 'red', 'paper2', 'paper2', 'wine']);
-    addBookRow(THREE, group, materials, 0.68, -0.838, ['paper2', 'paper2', 'wine', 'wine', 'paper2']);
-    addBookRow(THREE, group, materials, 0.68, 1.583, ['red', 'red', 'paper2', 'wine', 'paper2']);
-  }
-
-}
-
-function addBookRow(
-  THREE: typeof import('three'), parent: import('three').Object3D, materials: Materials,
-  startX: number, baselineY: number, colors: string[],
+function addBooks(
+  THREE: typeof import('three'), group: import('three').Group, materials: Materials,
+  mobile: boolean, shelves: ShelfCompartment[],
 ) {
+  const books = [
+    { id: 'about', colors: ['teal', 'blue', 'paper2'] },
+    { id: 'projects', colors: ['wine', 'red', 'paper2'] },
+    { id: 'skills', colors: ['green', 'teal', 'blue'] },
+    { id: 'resume', colors: ['paper2', 'cream', 'wine'] },
+  ] as const;
+
+  for (const { id, colors } of books) {
+    const [x, y] = scenePoint(id, mobile);
+    const shelf = shelves.find((candidate) =>
+      x >= candidate.left && x <= candidate.right && y >= candidate.bottom && y <= candidate.top);
+    if (!shelf) continue;
+
+    const row = addBookCollection(THREE, group, materials, colors);
+    fitOnShelf(THREE, row, shelf, (shelf.left + shelf.right) / 2);
+  }
+}
+
+function addBookCollection(
+  THREE: typeof import('three'), parent: import('three').Object3D, materials: Materials, colors: readonly string[],
+): import('three').Group {
   const row = new THREE.Group();
   row.userData.hoverTarget = true;
   parent.add(row);
+  const widths = [0.15, 0.175, 0.14];
+  const heights = [0.84, 0.92, 0.79];
+  const gap = 0.035;
+  const totalWidth = colors.reduce((width, _, index) => width + widths[index % widths.length], 0)
+    + gap * Math.max(0, colors.length - 1);
+  let left = -totalWidth / 2;
+
   colors.forEach((color, index) => {
-    const width = 0.125 + (index % 3) * 0.018;
-    const height = 0.78 + (index % 4) * 0.075;
-    const x = startX + index * 0.165;
+    const width = widths[index % widths.length];
+    const height = heights[index % heights.length];
     const item = new THREE.Group();
     item.userData.bookVolume = true;
-    item.position.set(x, baselineY, 0.02);
+    item.position.set(left + width / 2, 0, 0.02);
     row.add(item);
     const book = box(THREE, item, [0, height / 2, 0], [width, height, 0.25], material(materials, color));
     book.rotation.z = (index % 2 ? -1 : 1) * 0.018;
     box(THREE, item, [0, height * 0.33, 0.131], [width * 0.66, 0.016, 0.012], material(materials, 'gold'), false, false);
     box(THREE, item, [0, height * 0.39, 0.131], [width * 0.66, 0.009, 0.012], material(materials, 'paper'), false, false);
+    left += width + gap;
   });
+  return row;
 }
 
 function addPenguin(THREE: typeof import('three'), world: import('three').Group, mobile: boolean, assetAnchors: SceneAssetAnchors) {
