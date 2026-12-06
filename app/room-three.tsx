@@ -53,8 +53,9 @@ type SceneAssetAnchors = {
 const FLOOR_TOP = -0.03;
 const WALL_FRONT = -1.325;
 const WALL_DEPTH = 0.45;
-const desktopWindow = { x: -6.76, y: 4.43, width: 1.42, height: 1.98 };
-const portraitWindow = { x: -4.13, y: 6.3, width: 1.88, height: 2.24 };
+const desktopWindow = { x: -7.04, y: 4.08, width: 1.62, height: 2.14 };
+const compactDesktopWindow = { ...desktopWindow, x: -6.82, width: 1.46 };
+const portraitWindow = { x: -4.34, y: 6.25, width: 2.07, height: 2.56 };
 // Keep the existing ground shadow visible across both wood and rug.
 const PET_SHADOW_Y = FLOOR_TOP + RUG_PILE_HEIGHT + 0.001;
 const SHELF_BACK = -0.58;
@@ -355,7 +356,7 @@ export default function RoomThree({
       cycleLighting.current = cycleLightingMode;
       refreshTheme.current = applyAppearance;
 
-      function rebuild(mobile: boolean) {
+      function rebuild(mobile: boolean, aperture: typeof desktopWindow) {
         tint.clear();
         studioWindow?.dispose();
         bathroom?.dispose();
@@ -368,7 +369,7 @@ export default function RoomThree({
           arrangeFurniture(THREE, furniture, mobile, FLOOR_TOP);
           registerPetChair(false);
         }
-        windowLayout = mobile ? portraitWindow : desktopWindow;
+        windowLayout = aperture;
         fitBackdrop = addRoom(THREE, world, mobile, materials, windowLayout);
         bathroom = createBathroom(THREE, extension.bathroomWidth, FLOOR_TOP, mobile);
         bathroom.setBoundary(extension.boundaryX);
@@ -545,7 +546,10 @@ export default function RoomThree({
         floor = new GuntherFloor(view.mobile, aspect, -Infinity, extension);
         brain?.resize(floor);
         frameStore.getState().setSize(width, height);
-        if (layoutKey !== `${view.mobile}/${extension.bathroomWidth}`) rebuild(view.mobile);
+        // Taller viewports can still use the desktop room. Keep their
+        // casement clear of the edge without moving the camera or poster.
+        const aperture = view.mobile ? portraitWindow : aspect < 1.3 ? compactDesktopWindow : desktopWindow;
+        if (layoutKey !== `${view.mobile}/${extension.bathroomWidth}` || windowLayout !== aperture) rebuild(view.mobile, aperture);
         else updateAnchors();
         fitBackdrop(aspect, extension.boundaryX);
         bathroom?.setBoundary(extension.boundaryX);

@@ -131,8 +131,14 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--ochre); outline
 .room-navigation:disabled { opacity: 0; pointer-events: none; }
 .room-three:is([data-room="bathroom"], [data-traveling="true"]) :is(.scene-hotspot, .floor-lamp-hotspot) { display: none; }
 .scene-stage:has(.room-three:is([data-room="bathroom"], [data-traveling="true"])) .welcome-copy { visibility: hidden !important; }
+@media (hover: hover) {
+  .room-navigation[data-destination="bathroom"] { opacity: 0; }
+  .room-navigation[data-destination="bathroom"]:is(:hover, :focus-visible):not(:disabled) { opacity: 1; }
+}
 @media (hover: none) {
   .room-navigation { top: 41%; }
+  .room-navigation[data-destination="bathroom"] { border-color: transparent; background: transparent; }
+  .room-navigation[data-destination="bathroom"] .room-navigation__arrow { visibility: hidden; }
   .room-navigation__label { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
